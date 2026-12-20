@@ -3,8 +3,7 @@
 //! NVFP4 conformance checks, invoked from the native_quant and
 //! expert_upload_batch checks when the plugin advertises KESTREL_QUANT_NVFP4.
 
-use std::mem::size_of;
-
+use crate::harness::fixture_dim;
 use kestrel_backend::{
     Context, ExpertPoolLayout, ExpertUpload, HostQuantKind, HostQuantMatrix, Plugin,
     PreparedWeight, Stream, WeightView,
@@ -25,11 +24,10 @@ use crate::harness::{
     upload_bytes, upload_f32,
 };
 
-fn host_kind() -> HostQuantKind {
-    HostQuantKind::from_abi_quant_kind(KESTREL_QUANT_NVFP4).expect("HostQuantKind::Nvfp4")
-}
-
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep operation parameters in backend contract order"
+)]
 fn check_gemm(
     ctx: &Context,
     stream: &Stream,
@@ -78,7 +76,10 @@ fn check_gemm(
     compare_close(&actual, &expected, dtype, label)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep operation parameters in backend contract order"
+)]
 fn check_embedding(
     ctx: &Context,
     stream: &Stream,
@@ -195,44 +196,44 @@ fn verify_pool(
     let shared_up = nvfp4_fixture(2 * shared_intermediate, hidden, seed + 4)?;
     let shared_down = nvfp4_fixture(hidden, shared_intermediate, seed + 5)?;
     let shared_gate = nvfp4_fixture(1, hidden, seed + 6)?;
-    let kind = host_kind();
+    let kind = HostQuantKind::Nvfp4;
     let layout = ExpertPoolLayout {
-        gate_up_rows: (2 * intermediate) as u32,
-        gate_up_cols: hidden as u32,
-        down_rows: hidden as u32,
-        down_cols: intermediate as u32,
+        gate_up_rows: fixture_dim(2 * intermediate),
+        gate_up_cols: fixture_dim(hidden),
+        down_rows: fixture_dim(hidden),
+        down_cols: fixture_dim(intermediate),
         quant_kind: kind,
     };
     let pool = ctx
-        .create_expert_pool(max_slots as u32, layout)
+        .create_expert_pool(fixture_dim(max_slots), layout)
         .map_err(|error| format!("NVFP4 create_expert_pool failed: {error}"))?;
     let gate0_desc = HostQuantMatrix::nvfp4(
-        (2 * intermediate) as u32,
-        hidden as u32,
+        fixture_dim(2 * intermediate),
+        fixture_dim(hidden),
         0,
         &gate0.data,
         &gate0.scales,
     )
     .map_err(|error| format!("NVFP4 gate0 descriptor: {error}"))?;
     let down0_desc = HostQuantMatrix::nvfp4(
-        hidden as u32,
-        intermediate as u32,
+        fixture_dim(hidden),
+        fixture_dim(intermediate),
         100,
         &down0.data,
         &down0.scales,
     )
     .map_err(|error| format!("NVFP4 down0 descriptor: {error}"))?;
     let gate1_desc = HostQuantMatrix::nvfp4(
-        (2 * intermediate) as u32,
-        hidden as u32,
+        fixture_dim(2 * intermediate),
+        fixture_dim(hidden),
         1,
         &gate1.data,
         &gate1.scales,
     )
     .map_err(|error| format!("NVFP4 gate1 descriptor: {error}"))?;
     let down1_desc = HostQuantMatrix::nvfp4(
-        hidden as u32,
-        intermediate as u32,
+        fixture_dim(hidden),
+        fixture_dim(intermediate),
         101,
         &down1.data,
         &down1.scales,
@@ -341,15 +342,15 @@ fn verify_pool(
             up,
             down_w,
             gate_w,
-            experts as u32,
-            top_k as u32,
-            intermediate as u32,
+            fixture_dim(experts),
+            fixture_dim(top_k),
+            fixture_dim(intermediate),
             if shared_mode > 0 {
-                shared_intermediate as u32
+                fixture_dim(shared_intermediate)
             } else {
                 0
             },
-            hidden as u32,
+            fixture_dim(hidden),
         )
         .map_err(|error| format!("{label} forward failed: {error}"))?;
         sync(stream)?;
@@ -424,8 +425,8 @@ fn verify_negative_validation(ctx: &Context, stream: &Stream) -> Result<(), Stri
     expect_client_invalid_argument(
         "NVFP4 host matrix short scales",
         HostQuantMatrix::nvfp4(
-            rows as u32,
-            cols as u32,
+            fixture_dim(rows),
+            fixture_dim(cols),
             1,
             &fixture.data,
             &fixture.scales[..fixture.scales.len() - 1],
@@ -436,7 +437,7 @@ fn verify_negative_validation(ctx: &Context, stream: &Stream) -> Result<(), Stri
     let view = WeightView::host_nvfp4(&shape, &fixture.data, &fixture.scales)
         .map_err(|error| format!("NVFP4 negative base view: {error}"))?;
     let bad_schema = KestrelQuantSchema {
-        struct_size: size_of::<KestrelQuantSchema>() as u32,
+        struct_size: kestrel_backend_abi::abi_size::<KestrelQuantSchema>(),
         kind: KESTREL_QUANT_NVFP4,
         storage_dtype: KESTREL_DTYPE_F32,
         scale_dtype: KESTREL_DTYPE_F16,
@@ -452,10 +453,10 @@ fn verify_negative_validation(ctx: &Context, stream: &Stream) -> Result<(), Stri
 
     let bad_layout = ExpertPoolLayout {
         gate_up_rows: 4,
-        gate_up_cols: (cols - 1) as u32,
+        gate_up_cols: fixture_dim(cols - 1),
         down_rows: 2,
-        down_cols: cols as u32,
-        quant_kind: host_kind(),
+        down_cols: fixture_dim(cols),
+        quant_kind: HostQuantKind::Nvfp4,
     };
     expect_client_invalid_argument(
         "NVFP4 pool misaligned cols",
@@ -464,11 +465,11 @@ fn verify_negative_validation(ctx: &Context, stream: &Stream) -> Result<(), Stri
 
     // A pool upload with a malformed scales tail must fail closed.
     let layout = ExpertPoolLayout {
-        gate_up_rows: (2 * cols) as u32,
-        gate_up_cols: cols as u32,
-        down_rows: cols as u32,
-        down_cols: cols as u32,
-        quant_kind: host_kind(),
+        gate_up_rows: fixture_dim(2 * cols),
+        gate_up_cols: fixture_dim(cols),
+        down_rows: fixture_dim(cols),
+        down_cols: fixture_dim(cols),
+        quant_kind: HostQuantKind::Nvfp4,
     };
     let pool = ctx
         .create_expert_pool(1, layout)
@@ -476,16 +477,16 @@ fn verify_negative_validation(ctx: &Context, stream: &Stream) -> Result<(), Stri
     let gate_fixture = nvfp4_fixture(2 * cols, cols, 88)?;
     let down_fixture = nvfp4_fixture(cols, cols, 89)?;
     let gate = HostQuantMatrix::nvfp4(
-        (2 * cols) as u32,
-        cols as u32,
+        fixture_dim(2 * cols),
+        fixture_dim(cols),
         1,
         &gate_fixture.data,
         &gate_fixture.scales,
     )
     .map_err(|error| format!("NVFP4 validation gate: {error}"))?;
     let down = HostQuantMatrix::nvfp4(
-        cols as u32,
-        cols as u32,
+        fixture_dim(cols),
+        fixture_dim(cols),
         2,
         &down_fixture.data,
         &down_fixture.scales,

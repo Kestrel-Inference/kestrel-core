@@ -331,6 +331,10 @@ impl VisionOps {
     }
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "The ABI extension name is a static ASCII C string"
+)]
 fn extension_name() -> &'static str {
     KESTREL_VISION_EXT_NAME
         .to_str()
@@ -462,7 +466,10 @@ mod tests {
         table
     }
 
-    #[allow(clippy::type_complexity)]
+    #[allow(
+        clippy::type_complexity,
+        reason = "Preserve the typed tensor tuple at this boundary"
+    )]
     #[test]
     fn vision_table_copy_validates_header_version_abi_size_and_entries() {
         let table = full_table();

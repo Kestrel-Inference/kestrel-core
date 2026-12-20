@@ -13,7 +13,7 @@ use kestrel_backend_abi::{
 pub const KESTREL_DFLASH2_EXT_NAME: &CStr = c"dflash2.ops";
 pub const KESTREL_DFLASH2_EXT_VERSION: u32 = 1;
 pub const KESTREL_DFLASH2_EXT_V1_SIZE: u32 =
-    core::mem::size_of::<KestrelDflash2ExtensionV1>() as u32;
+    kestrel_backend_abi::abi_size::<KestrelDflash2ExtensionV1>();
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -104,7 +104,7 @@ pub struct KestrelDflash2ExtensionV1 {
 impl KestrelDflash2ConvArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             input: empty_tensor_view(),
             delta: empty_tensor_view(),
@@ -123,7 +123,7 @@ impl KestrelDflash2ConvArgs {
 impl KestrelDflash2AttentionArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             q: empty_tensor_view(),
             k_cache: empty_tensor_view(),
@@ -145,7 +145,7 @@ impl KestrelDflash2AttentionArgs {
 impl KestrelDflash2SelectorArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             hidden_proj: empty_tensor_view(),
             candidate_ids: empty_tensor_view(),
@@ -168,7 +168,7 @@ impl KestrelDflash2SelectorArgs {
 impl KestrelDflash2ExtensionV1 {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             version: KESTREL_DFLASH2_EXT_VERSION,
             dflash2_conv: None,
             dflash2_attention: None,

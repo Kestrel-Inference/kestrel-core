@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Generic `DeviceCaps`-driven execution planner for the Kestrel engine.
+#![forbid(unsafe_code)]
 
 use kestrel_backend::DeviceCaps;
 use kestrel_backend_abi::{KESTREL_DTYPE_BF16, KESTREL_DTYPE_F16, KESTREL_DTYPE_F32};
 
 const FLOAT_DTYPES: [u32; 3] = [KESTREL_DTYPE_F16, KESTREL_DTYPE_BF16, KESTREL_DTYPE_F32];
-const USABLE_MEMORY_NUMERATOR: u64 = 9;
 const USABLE_MEMORY_DENOMINATOR: u64 = 10;
 const KV_TENSORS_PER_LAYER: u64 = 2;
 const HALF_PRECISION_BYTES: u64 = 2;
@@ -96,6 +95,30 @@ pub enum PlanError {
     InsufficientMemory(String),
     #[error("unknown device memory: {0}")]
     UnknownMemory(String),
+}
+
+/// Charges the largest simultaneously prepared layer once per stage on the streamed path.
+pub fn plan_with_layer_streaming(
+    devices: &[DeviceCandidate],
+    request: &PlanRequest,
+    fixed: u64,
+    layer: u64,
+    force: bool,
+) -> Result<(ExecutionPlan, bool), PlanError> {
+    if !force {
+        match plan_execution_with_fixed_overhead(devices, request, fixed) {
+            Ok(plan) => return Ok((plan, false)),
+            Err(PlanError::InsufficientMemory(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let mut streamed = request.clone();
+    streamed.model.weight_bytes = 0;
+    let working_set = fixed.checked_add(layer).ok_or_else(|| {
+        PlanError::InsufficientMemory("layer and fixed working set overflow".into())
+    })?;
+    let plan = plan_execution_with_fixed_overhead(devices, &streamed, working_set)?;
+    Ok((plan, true))
 }
 
 pub fn plan_execution(
@@ -365,49 +388,39 @@ fn stage_kv_blocks(
     kv_bytes_per_token: u64,
     fixed_overhead_bytes: u64,
 ) -> Result<usize, PlanError> {
-    let required_blocks = required_kv_blocks(request)?;
-    if let Some(blocks) = request.kv_blocks_per_stage {
-        return require_kv_blocks(stage_index, blocks, required_blocks);
-    }
-    if !request.kv_cache_resident {
-        let (stage_weights, stage_resident) =
-            stage_resident_bytes(stage_index, request, layers_in_stage, fixed_overhead_bytes)?;
-        if let Some(basis) = reported_memory_basis(&candidate.caps) {
-            let usable = basis.saturating_mul(USABLE_MEMORY_NUMERATOR) / USABLE_MEMORY_DENOMINATOR;
-            if stage_resident >= usable {
-                return Err(PlanError::InsufficientMemory(format!(
-                    "stage {stage_index} weights {stage_weights} bytes and fixed overhead {fixed_overhead_bytes} bytes leave no usable memory out of {usable} bytes for tiered KV cache"
-                )));
-            }
-        }
-        return Ok(required_blocks);
+    let required = required_kv_blocks(request)?;
+    let requested = match request.kv_blocks_per_stage {
+        Some(blocks) => require_kv_blocks(stage_index, blocks, required)?,
+        None => required,
+    };
+    let (weights, resident) =
+        stage_resident_bytes(stage_index, request, layers_in_stage, fixed_overhead_bytes)?;
+    let Some(basis) = reported_memory_basis(&candidate.caps) else {
+        return if request.kv_blocks_per_stage.is_some() || !request.kv_cache_resident {
+            Ok(requested)
+        } else {
+            Err(PlanError::UnknownMemory(format!(
+                "stage {stage_index} device reports no VRAM capacity"
+            )))
+        };
+    };
+    let usable = basis - basis.div_ceil(USABLE_MEMORY_DENOMINATOR);
+    let remaining = usable.checked_sub(resident).filter(|&bytes| bytes > 0).ok_or_else(|| {
+        PlanError::InsufficientMemory(format!(
+            "stage {stage_index} weights {weights} bytes and fixed overhead {fixed_overhead_bytes} bytes leave no usable memory out of {usable} bytes"
+        ))
+    })?;
+    if !request.kv_cache_resident || kv_bytes_per_token == 0 {
+        return Ok(requested);
     }
     let kv_bytes_per_block = kv_bytes_per_block(request.block_size, kv_bytes_per_token)?;
-    let basis = memory_basis(stage_index, &candidate.caps)?;
-    let usable = basis.saturating_mul(USABLE_MEMORY_NUMERATOR) / USABLE_MEMORY_DENOMINATOR;
-    let (stage_weights, stage_resident) =
-        stage_resident_bytes(stage_index, request, layers_in_stage, fixed_overhead_bytes)?;
-    if stage_resident >= usable {
-        return Err(PlanError::InsufficientMemory(format!(
-            "stage {stage_index} weights {stage_weights} bytes and fixed overhead {fixed_overhead_bytes} bytes leave no usable memory out of {usable} bytes"
-        )));
-    }
-    let available = if kv_bytes_per_token == 0 {
-        required_blocks
-    } else {
-        let blocks = (usable - stage_resident) / kv_bytes_per_block;
-        if blocks == 0 {
-            return Err(PlanError::InsufficientMemory(format!(
-                "stage {stage_index} has no memory for any KV block after {stage_weights} weight bytes and {fixed_overhead_bytes} fixed overhead bytes"
-            )));
-        }
-        usize::try_from(blocks).map_err(|_| {
-            PlanError::InvalidArgument(format!(
-                "stage {stage_index} KV block capacity {blocks} exceeds the addressable block index range"
-            ))
-        })?
-    };
-    require_kv_blocks(stage_index, available, required_blocks)
+    let available = usize::try_from(remaining / kv_bytes_per_block).map_err(|_| {
+        PlanError::InsufficientMemory(format!(
+            "stage {stage_index} KV block capacity exceeds usize"
+        ))
+    })?;
+    require_kv_blocks(stage_index, available, requested)?;
+    Ok(request.kv_blocks_per_stage.unwrap_or(available))
 }
 
 fn stage_resident_bytes(
@@ -459,18 +472,6 @@ fn kv_bytes_per_block(block_size: usize, kv_bytes_per_token: u64) -> Result<u64,
             "KV bytes per block overflows u64: block_size {block_size} x {kv_bytes_per_token} bytes per token"
         ))
     })
-}
-
-fn memory_basis(stage_index: usize, caps: &DeviceCaps) -> Result<u64, PlanError> {
-    if caps.vram_free_bytes > 0 {
-        return Ok(caps.vram_free_bytes);
-    }
-    if caps.vram_total_bytes > 0 {
-        return Ok(caps.vram_total_bytes);
-    }
-    Err(PlanError::UnknownMemory(format!(
-        "stage {stage_index} device reports no VRAM capacity"
-    )))
 }
 
 fn stage_weight_bytes(

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::mem::size_of;
-
 use kestrel_backend::{
     AddArgs, BackendError, Buffer, Context, Plugin, Stream, TensorView, WeightDataSource,
     WeightView,
@@ -24,7 +22,7 @@ const OTHER: [f32; 4] = [-0.5, 1.0, 0.25, 0.75];
 
 fn quant_schema(kind: u32, dtype: u32) -> KestrelQuantSchema {
     KestrelQuantSchema {
-        struct_size: size_of::<KestrelQuantSchema>() as u32,
+        struct_size: kestrel_backend_abi::abi_size::<KestrelQuantSchema>(),
         kind,
         storage_dtype: dtype,
         scale_dtype: KESTREL_DTYPE_F32,

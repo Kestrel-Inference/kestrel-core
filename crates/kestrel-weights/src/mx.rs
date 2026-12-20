@@ -495,13 +495,7 @@ fn pow2_f64(exponent: i32) -> f64 {
 }
 
 fn round_half_even(value: f64) -> u64 {
-    let floor = value.floor() as u64;
-    let fraction = value - floor as f64;
-    if fraction > 0.5 || (fraction == 0.5 && floor % 2 == 1) {
-        floor + 1
-    } else {
-        floor
-    }
+    value.round_ties_even() as u64
 }
 
 fn dot_decoded(values: &[f32], x: &[f32]) -> f32 {

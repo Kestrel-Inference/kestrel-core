@@ -1,6 +1,20 @@
 use core::mem::{align_of, offset_of, size_of};
 
-use crate::*;
+use crate::{
+    KESTREL_VISION_EXT_ABI_MAJOR, KESTREL_VISION_EXT_ABI_MINOR, KESTREL_VISION_EXT_NAME,
+    KESTREL_VISION_EXT_V1_SIZE, KESTREL_VISION_EXT_VERSION,
+    KESTREL_VISION_GATHER_FLAG_ZERO_NEGATIVE, KESTREL_VISION_GELU_FLAG_TANH,
+    KESTREL_VISION_PATCHIFY_FLAG_CHANNEL_FIRST, KESTREL_VISION_PATCHIFY_FLAG_TEMPORAL_INNER,
+    KESTREL_VISION_ROPE_FLAG_NEOX, KESTREL_VISION_SCATTER_FLAG_ALLOW_DUPLICATES,
+    KESTREL_VISION_SDPA_FLAG_CAUSAL, KESTREL_VISION_SPATIAL_MERGE_FLAG_PIXEL_SHUFFLE,
+    KestrelVisionApi, KestrelVisionGeluArgs, KestrelVisionLayernormArgs,
+    KestrelVisionNormalizePatchifyArgs, KestrelVisionRope2dArgs, KestrelVisionRowGatherArgs,
+    KestrelVisionScatterEmbedArgs, KestrelVisionSpatialMergeArgs, KestrelVisionVarlenSdpaArgs,
+    empty_vision_api, empty_vision_gelu_args, empty_vision_layernorm_args,
+    empty_vision_normalize_patchify_args, empty_vision_rope_2d_args, empty_vision_row_gather_args,
+    empty_vision_scatter_embed_args, empty_vision_spatial_merge_args,
+    empty_vision_varlen_sdpa_args,
+};
 
 #[test]
 fn vision_constants_match_contract() {

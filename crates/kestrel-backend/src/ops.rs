@@ -183,11 +183,14 @@ impl Context {
     }
 
     pub fn alloc_pinned_host(&self, bytes: u64) -> Result<HostBuffer, BackendError> {
-        if bytes > isize::MAX as u64 {
-            return Err(BackendError::invalid_argument(format!(
-                "pinned host allocation of {bytes} bytes exceeds the host slice limit"
-            )));
-        }
+        let len = usize::try_from(bytes)
+            .ok()
+            .filter(|&n| n <= isize::MAX as usize)
+            .ok_or_else(|| {
+                BackendError::invalid_argument(format!(
+                    "pinned host allocation of {bytes} bytes exceeds the host slice limit"
+                ))
+            })?;
         let call = require_fn(self.inner.api().pinned_host_alloc, "pinned_host_alloc")?;
         let mut raw = null_mut();
         let mut ptr: *mut c_void = null_mut();
@@ -209,7 +212,7 @@ impl Context {
             Arc::clone(&self.inner),
             raw,
             ptr.cast::<u8>(),
-            bytes,
+            len,
         ))
     }
 
@@ -307,7 +310,10 @@ impl Context {
         check_status("copy_d2h", status)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep operation parameters in backend contract order"
+    )]
     pub fn copy_d2d(
         &self,
         stream: &Stream,

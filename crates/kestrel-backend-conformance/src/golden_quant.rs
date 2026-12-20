@@ -2,6 +2,7 @@
 
 //! Host packing helpers and CPU golden for ABI v1.0 canonical quantized weights.
 
+use crate::harness::fixture_len;
 use kestrel_backend_abi::KESTREL_DTYPE_F16;
 
 use crate::dtype::{decode_f32, encode_f32};
@@ -69,7 +70,7 @@ pub(crate) fn decode_block_scaled_int4(
     scales: &[u8],
 ) -> Result<Vec<f32>, String> {
     let (rows, cols) = shape_usize(shape, "block_scaled_int4")?;
-    let group = INT4_GROUP_SIZE as usize;
+    let group = fixture_len(INT4_GROUP_SIZE);
     if !cols.is_multiple_of(group) {
         return Err(format!(
             "block_scaled_int4: cols {cols} are not divisible by {group}"

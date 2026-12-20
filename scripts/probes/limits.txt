@@ -1,0 +1,7 @@
+kestrel-core 63 17 39 0 126 0 0
+kestrel-backend-cpu 5 10 15 0 116 0 0
+kestrel-model-glimmer 22 1 14 0 28 0 0
+kestrel-model-mistral5 33 1 18 0 25 0 0
+kestrel-model-qwen35 5 0 8 0 7 0 0
+kestrel-model-qwen38 0 0 2 0 0 0 0
+kestrel-model-qwen4 85 1 36 0 26 0 0

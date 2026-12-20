@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! NVFP4 (E2M1 codes with per-16-element FP8 E4M3 scales and a global scale)
-//! helpers used by official Qwen4 / Qwen3.8 / Glimmer / Mistral checkpoints.
+//! helpers for block-scaled checkpoint tensors.
 //!
 //! Canonical payload layout for a `[rows, cols]` matrix (`cols % 16 == 0`):
 //! - data bytes: `rows * cols / 2` raw row-major E2M1 nibbles, low nibble for
@@ -170,7 +170,10 @@ pub fn dequantize_nvfp4_canonical_f32(
 
 /// Dequantizes a contiguous row range `[row_start, row_start + row_count)` of
 /// a full `[total_rows, cols]` NVFP4 matrix into row-major f32 values.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep tensor geometry and allocation policy explicit during loading"
+)]
 pub fn dequantize_nvfp4_rows_f32(
     codes: &[u8],
     scales_e4m3: &[u8],
@@ -194,7 +197,10 @@ pub fn dequantize_nvfp4_rows_f32(
     Ok(out)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep tensor geometry and allocation policy explicit during loading"
+)]
 fn dequantize_nvfp4_rows_into(
     codes: &[u8],
     scales_e4m3: &[u8],

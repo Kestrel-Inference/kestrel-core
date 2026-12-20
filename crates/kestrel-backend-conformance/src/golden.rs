@@ -416,7 +416,7 @@ pub(crate) fn argmax_row(row: &[f32]) -> Result<(u32, f32), String> {
         }
         if !found || value > best_value {
             best_value = value;
-            best_index = index as u32;
+            best_index = crate::harness::fixture_dim(index);
             found = true;
         }
     }

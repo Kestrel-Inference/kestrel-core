@@ -18,7 +18,10 @@ use crate::error::BackendError;
 /// Canonical host-side quantized expert layout kind (ABI v1.5) or native
 /// GGUF/OCP MX block format stored as raw row-major blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(non_camel_case_types)]
+#[allow(
+    non_camel_case_types,
+    reason = "Keep quantization names aligned with the wire format"
+)]
 pub enum HostQuantKind {
     /// Signed INT4 group-32 block-scaled canonical layout.
     W4Group32,
@@ -175,7 +178,10 @@ impl HostQuantKind {
             _ => None,
         };
         if let Some(quant) = gguf {
-            return Some((quant.block_elements() as u32, quant.block_bytes() as u32));
+            return Some((
+                u32::try_from(quant.block_elements()).ok()?,
+                u32::try_from(quant.block_bytes()).ok()?,
+            ));
         }
         let mx = match self {
             Self::MxFp4E2M1 => MxFormat::MxFp4E2M1,
@@ -183,7 +189,10 @@ impl HostQuantKind {
             Self::MxFp8E5M2 => MxFormat::MxFp8E5M2,
             _ => return None,
         };
-        Some((mx.block_elements() as u32, mx.block_bytes() as u32))
+        Some((
+            u32::try_from(mx.block_elements()).ok()?,
+            u32::try_from(mx.block_bytes()).ok()?,
+        ))
     }
 
     /// Returns whether this kind is a native raw-block GGUF or OCP MX format.

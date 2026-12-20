@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-#![allow(clippy::too_many_arguments)]
+#![allow(
+    clippy::too_many_arguments,
+    reason = "Fixtures specify independent tensor shapes and reference inputs"
+)]
 //! GPU probe for `mistral5.ops` vs CPU reference plugin + raw ABI validation.
 use kestrel_backend::{
     Buffer, Context, HostQuantKind, Plugin, PreparedWeight, Stream, TensorView, WeightView,

@@ -12,7 +12,7 @@ use kestrel_backend_abi::{
 pub const KESTREL_GLIMMER_EXT_NAME: &CStr = c"glimmer.ops";
 pub const KESTREL_GLIMMER_EXT_VERSION: u32 = 1;
 pub const KESTREL_GLIMMER_EXT_V1_SIZE: u32 =
-    core::mem::size_of::<KestrelGlimmerExtensionV1>() as u32;
+    kestrel_backend_abi::abi_size::<KestrelGlimmerExtensionV1>();
 
 pub const KESTREL_GLIMMER_KV_QUANT_INT8: u32 = 1;
 pub const KESTREL_GLIMMER_KV_QUANT_FP8: u32 = 2;
@@ -102,7 +102,7 @@ pub struct KestrelGlimmerExtensionV1 {
 impl KestrelGlimmerLogitSoftcapArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             input: empty_tensor_view(),
             out: empty_tensor_view(),
@@ -115,7 +115,7 @@ impl KestrelGlimmerLogitSoftcapArgs {
 impl KestrelGlimmerKvWriteQuantArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             k: empty_tensor_view(),
             v: empty_tensor_view(),
@@ -135,7 +135,7 @@ impl KestrelGlimmerKvWriteQuantArgs {
 impl KestrelGlimmerPagedAttentionQuantArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             q: empty_tensor_view(),
             k_cache: empty_tensor_view(),
@@ -159,7 +159,7 @@ impl KestrelGlimmerPagedAttentionQuantArgs {
 impl KestrelGlimmerExtensionV1 {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             version: KESTREL_GLIMMER_EXT_VERSION,
             logit_softcap: None,
             kv_write_quant: None,

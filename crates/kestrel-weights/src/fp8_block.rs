@@ -79,7 +79,10 @@ fn parse_scale_bytes(
 
 /// Dequantizes a block-scaled FP8 matrix `[rows, cols]` using FP32
 /// `weight_scale_inv` LE bytes `[s_rows, s_cols]` into row-major f32.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep tensor geometry and allocation policy explicit during loading"
+)]
 pub fn dequantize_fp8_block_to_f32(
     weight_fp8: &[u8],
     scale_inv_f32_le: &[u8],
@@ -100,7 +103,10 @@ pub fn dequantize_fp8_block_to_f32(
 
 /// Like [`dequantize_fp8_block_to_f32`] but with already-decoded FP32 scale
 /// values in row-major `[s_rows, s_cols]` order.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep tensor geometry and allocation policy explicit during loading"
+)]
 pub fn dequantize_fp8_block_values_f32(
     weight_fp8: &[u8],
     scale_values: &[f32],
@@ -159,7 +165,10 @@ pub fn dequantize_fp8_block_values_f32(
 /// a block-scaled FP8 matrix without materializing the full matrix. Global row
 /// indices determine scale rows, so partial 128-row blocks map identically to
 /// the full-matrix formula.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep tensor geometry and allocation policy explicit during loading"
+)]
 pub fn dequantize_fp8_block_rows_f32(
     weight_fp8: &[u8],
     scale_values: &[f32],
@@ -228,7 +237,10 @@ pub fn dequantize_fp8_block_rows_f32(
 /// Dequantizes a chunk of consecutive rows starting at `row_start` from raw
 /// FP8 weight bytes without requiring the full matrix in memory. `scale_values`
 /// is the full FP32 `[s_rows, s_cols]` scale tensor.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep tensor geometry and allocation policy explicit during loading"
+)]
 pub fn dequantize_fp8_block_chunk_f32(
     weight_chunk: &[u8],
     scale_values: &[f32],

@@ -1,6 +1,14 @@
 use core::mem::{align_of, offset_of, size_of};
 
-use crate::*;
+use crate::{
+    KESTREL_GDN_FLAG_SIGMOID_GATE, KESTREL_QSA_INDEXER_FLAG_INTERLEAVED,
+    KESTREL_QWEN4_OPS_EXT_NAME, KESTREL_QWEN4_OPS_EXT_V1_SIZE, KESTREL_QWEN4_OPS_EXT_VERSION,
+    KESTREL_QWEN4_QSA_EXT_NAME, KESTREL_QWEN4_QSA_EXT_V1_SIZE, KESTREL_QWEN4_QSA_EXT_VERSION,
+    KestrelGdnCoreArgs, KestrelHyperConnectionPostArgs, KestrelHyperConnectionPreArgs,
+    KestrelPleEmbeddedArgs, KestrelPleForwardArgs, KestrelQsaAttentionArgs, KestrelQsaIndexerArgs,
+    KestrelQwen4OpsExtensionV1, KestrelQwen4QsaExtensionV1, KestrelTensorView,
+    empty_qwen4_ops_extension_v1, empty_qwen4_qsa_extension_v1,
+};
 
 #[test]
 fn gdn_core_args_layout() {

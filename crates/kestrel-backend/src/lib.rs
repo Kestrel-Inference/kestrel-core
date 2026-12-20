@@ -5,7 +5,10 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 // Raw FFI handles use Arc to enforce drop order while remaining thread-confined.
-#![allow(clippy::arc_with_non_send_sync)]
+#![allow(
+    clippy::arc_with_non_send_sync,
+    reason = "Reference counted device handles have thread affinity"
+)]
 
 mod error;
 mod ffi;

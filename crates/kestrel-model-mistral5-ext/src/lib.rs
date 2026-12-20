@@ -14,7 +14,7 @@ use kestrel_backend_abi::{
 pub const KESTREL_MISTRAL5_EXT_NAME: &CStr = c"mistral5.ops";
 pub const KESTREL_MISTRAL5_EXT_VERSION: u32 = 1;
 pub const KESTREL_MISTRAL5_EXT_V1_SIZE: u32 =
-    core::mem::size_of::<KestrelMistral5ExtensionV1>() as u32;
+    kestrel_backend_abi::abi_size::<KestrelMistral5ExtensionV1>();
 
 pub const KESTREL_MISTRAL5_GDP_FLAG_DECAY_LOWER_BOUND: u32 = 1 << 0;
 pub const KESTREL_MISTRAL5_DSA_INDEXER_FLAG_FP8_INDEXER: u32 = 1 << 0;
@@ -293,7 +293,7 @@ pub struct KestrelMistral5ExtensionV1 {
 impl KestrelMistral5WideReadArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             streams: empty_tensor_view(),
             read_logit: empty_tensor_view(),
@@ -310,7 +310,7 @@ impl KestrelMistral5WideReadArgs {
 impl KestrelMistral5WideWriteArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             streams: empty_tensor_view(),
             update: empty_tensor_view(),
@@ -329,7 +329,7 @@ impl KestrelMistral5WideWriteArgs {
 impl KestrelMistral5ClampedRelu2Args {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             input: empty_tensor_view(),
             out: empty_tensor_view(),
@@ -342,7 +342,7 @@ impl KestrelMistral5ClampedRelu2Args {
 impl KestrelMistral5GdpArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             q: empty_tensor_view(),
             k: empty_tensor_view(),
@@ -376,7 +376,7 @@ impl KestrelMistral5GdpArgs {
 impl KestrelMistral5DsaIndexerArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             hidden: empty_tensor_view(),
             q_input_norm_weight: empty_tensor_view(),
@@ -405,7 +405,7 @@ impl KestrelMistral5DsaIndexerArgs {
 impl KestrelMistral5DsaAttentionArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             q: empty_tensor_view(),
             k: empty_tensor_view(),
@@ -430,7 +430,7 @@ impl KestrelMistral5DsaAttentionArgs {
 impl KestrelMistral5LatentMoeArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             ffn_input: empty_tensor_view(),
             shortcut: empty_tensor_view(),
@@ -461,7 +461,7 @@ impl KestrelMistral5LatentMoeArgs {
 impl KestrelMistral5LatentMoeRouteArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             shortcut: empty_tensor_view(),
             gate_weight: null_mut(),
@@ -480,7 +480,7 @@ impl KestrelMistral5LatentMoeRouteArgs {
 impl KestrelMistral5LatentMoeCachedArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             ffn_input: empty_tensor_view(),
             shortcut: empty_tensor_view(),
@@ -510,7 +510,7 @@ impl KestrelMistral5LatentMoeCachedArgs {
 impl KestrelMistral5ExtensionV1 {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             version: KESTREL_MISTRAL5_EXT_VERSION,
             wide_read: None,
             wide_write: None,

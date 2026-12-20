@@ -1,6 +1,13 @@
 use core::mem::{align_of, offset_of, size_of};
 
-use crate::*;
+use crate::{
+    KESTREL_MISTRAL5_EXT_NAME, KESTREL_MISTRAL5_EXT_V1_SIZE, KESTREL_MISTRAL5_EXT_VERSION,
+    KestrelMistral5ClampedRelu2Args, KestrelMistral5DsaAttentionArgs,
+    KestrelMistral5DsaIndexerArgs, KestrelMistral5ExtensionV1, KestrelMistral5GdpArgs,
+    KestrelMistral5LatentMoeArgs, KestrelMistral5LatentMoeCachedArgs,
+    KestrelMistral5LatentMoeRouteArgs, KestrelMistral5WideReadArgs, KestrelMistral5WideWriteArgs,
+    empty_mistral5_extension_v1,
+};
 
 #[test]
 fn wide_read_args_layout() {

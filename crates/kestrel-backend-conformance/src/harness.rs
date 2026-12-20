@@ -14,6 +14,22 @@ use crate::dtype::{decode_f32, dtype_label, elem_size, encode_f32};
 
 pub(crate) const SKIP_PREFIX: &str = "skipped: ";
 
+#[allow(
+    clippy::expect_used,
+    reason = "conformance fixture dimensions are fixed by the harness"
+)]
+pub(crate) fn fixture_dim(value: usize) -> u32 {
+    u32::try_from(value).expect("conformance fixture dimension exceeds the v1 ABI")
+}
+
+#[allow(
+    clippy::expect_used,
+    reason = "the harness owns the fixed reference tensor shapes"
+)]
+pub(crate) fn fixture_len(value: u64) -> usize {
+    usize::try_from(value).expect("conformance fixture exceeds host address space")
+}
+
 pub(crate) fn skipped_detail(detail: impl AsRef<str>) -> String {
     format!("{SKIP_PREFIX}{}", detail.as_ref())
 }
@@ -243,7 +259,9 @@ pub(crate) fn value_matches(actual: f32, expected: f64, atol: f64, rtol: f64) ->
         return false;
     }
     if expected.is_infinite() || actual.is_infinite() {
-        return actual as f64 == expected;
+        return actual.is_infinite()
+            && expected.is_infinite()
+            && actual.is_sign_positive() == expected.is_sign_positive();
     }
     ((actual as f64) - expected).abs() <= atol + rtol * expected.abs()
 }

@@ -26,7 +26,10 @@ pub struct SampleScratch {
 }
 
 impl SampleScratch {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     pub fn sample_rows(
         &mut self,
         context: &Context,
@@ -121,7 +124,10 @@ impl SampleScratch {
     /// Samples `rows` rows that share temperature/top-p/top-k with seeds
     /// `seed + row`; used by speculative verify where every row is the same
     /// sequence.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     pub fn sample_repeated(
         &mut self,
         context: &Context,
@@ -177,7 +183,10 @@ impl SampleScratch {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 fn sample_rows_inner(
     tokens_buffer: &mut Option<Buffer>,
     host_bytes: &mut Vec<u8>,

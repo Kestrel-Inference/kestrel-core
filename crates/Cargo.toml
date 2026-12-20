@@ -30,6 +30,13 @@ version = "1.0.0"
 edition = "2024"
 license = "Apache-2.0"
 
+[workspace.lints.rust]
+warnings = "deny"
+
+[workspace.lints.clippy]
+allow_attributes_without_reason = "deny"
+dbg_macro = "deny"
+
 [workspace.dependencies]
 kestrel-backend-abi = { path = "kestrel-backend-abi" }
 kestrel-model-abi = { path = "kestrel-model-abi" }

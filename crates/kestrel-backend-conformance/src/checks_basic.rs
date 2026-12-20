@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::harness::fixture_len;
 use kestrel_backend::{
     AddArgs, Context, EmbeddingArgs, Plugin, RmsNormArgs, SiluAndMulArgs, Stream,
 };
@@ -77,15 +78,15 @@ fn run_embedding_lookup_dtype(ctx: &Context, stream: &Stream, dtype: u32) -> Res
     }
     sync(stream)?;
     let actual = download_f32(ctx, stream, &out_buffer, dtype)?;
-    let mut expected = Vec::with_capacity(EMBED_TOKENS.len() * EMBED_HIDDEN as usize);
+    let mut expected = Vec::with_capacity(EMBED_TOKENS.len() * fixture_len(EMBED_HIDDEN));
     for &token in &EMBED_TOKENS {
         let token_usize =
             usize::try_from(token).map_err(|_| format!("embedding token {token} exceeds usize"))?;
         let start = token_usize
-            .checked_mul(EMBED_HIDDEN as usize)
+            .checked_mul(fixture_len(EMBED_HIDDEN))
             .ok_or_else(|| String::from("embedding row offset overflows"))?;
         let end = start
-            .checked_add(EMBED_HIDDEN as usize)
+            .checked_add(fixture_len(EMBED_HIDDEN))
             .ok_or_else(|| String::from("embedding row end overflows"))?;
         let row = EMBED_WEIGHT
             .get(start..end)
@@ -125,8 +126,8 @@ fn run_rms_norm_dtype(ctx: &Context, stream: &Stream, dtype: u32) -> Result<(), 
     let expected = golden::rms_norm(
         &RMS_INPUT,
         &RMS_WEIGHT,
-        RMS_ROWS as usize,
-        RMS_HIDDEN as usize,
+        fixture_len(RMS_ROWS),
+        fixture_len(RMS_HIDDEN),
         RMS_EPS,
     )?;
     let weight_buffer = upload_f32(ctx, stream, &RMS_WEIGHT, dtype)?;
@@ -231,7 +232,8 @@ pub(crate) fn silu_and_mul(plugin: &Plugin, dtypes: &[u32]) -> Result<String, St
 }
 
 fn run_silu_dtype(ctx: &Context, stream: &Stream, dtype: u32) -> Result<(), String> {
-    let expected = golden::silu_and_mul(&SILU_INPUT, SILU_ROWS as usize, SILU_WIDTH as usize)?;
+    let expected =
+        golden::silu_and_mul(&SILU_INPUT, fixture_len(SILU_ROWS), fixture_len(SILU_WIDTH))?;
     let input_buffer = upload_f32(ctx, stream, &SILU_INPUT, dtype)?;
     let out_buffer = allocate(ctx, allocation_bytes(&[SILU_ROWS, SILU_WIDTH], dtype)?)?;
     {

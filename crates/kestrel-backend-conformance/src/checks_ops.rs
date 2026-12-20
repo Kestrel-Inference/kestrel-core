@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::harness::fixture_len;
 use kestrel_backend::{
     ArgmaxArgs, Context, GemmArgs, KvCacheWriteArgs, Plugin, RopeArgs, SampleArgs, Stream,
 };
@@ -140,9 +141,9 @@ fn run_rope_dtype(ctx: &Context, stream: &Stream, dtype: u32) -> Result<(), Stri
         };
         let q_expected = golden::rope(&RopeGolden {
             values: &ROPE_Q,
-            tokens: ROPE_TOKENS as usize,
-            heads: ROPE_Q_HEADS as usize,
-            head_dim: ROPE_HEAD_DIM as usize,
+            tokens: fixture_len(ROPE_TOKENS),
+            heads: fixture_len(ROPE_Q_HEADS),
+            head_dim: fixture_len(ROPE_HEAD_DIM),
             rotary_dim: ROPE_ROTARY_DIM as usize,
             positions: &ROPE_POSITIONS,
             cache: &ROPE_CACHE,
@@ -151,9 +152,9 @@ fn run_rope_dtype(ctx: &Context, stream: &Stream, dtype: u32) -> Result<(), Stri
         compare_close(&q_actual, &q_expected, dtype, &format!("rope q {mode}"))?;
         let k_expected = golden::rope(&RopeGolden {
             values: &ROPE_K,
-            tokens: ROPE_TOKENS as usize,
-            heads: ROPE_KV_HEADS as usize,
-            head_dim: ROPE_HEAD_DIM as usize,
+            tokens: fixture_len(ROPE_TOKENS),
+            heads: fixture_len(ROPE_KV_HEADS),
+            head_dim: fixture_len(ROPE_HEAD_DIM),
             rotary_dim: ROPE_ROTARY_DIM as usize,
             positions: &ROPE_POSITIONS,
             cache: &ROPE_CACHE,
@@ -194,9 +195,9 @@ fn run_rope_dtype(ctx: &Context, stream: &Stream, dtype: u32) -> Result<(), Stri
     let q_actual = download_f32(ctx, stream, &q_buffer, dtype)?;
     let q_expected = golden::rope(&RopeGolden {
         values: &ROPE_Q,
-        tokens: ROPE_TOKENS as usize,
-        heads: ROPE_Q_HEADS as usize,
-        head_dim: ROPE_HEAD_DIM as usize,
+        tokens: fixture_len(ROPE_TOKENS),
+        heads: fixture_len(ROPE_Q_HEADS),
+        head_dim: fixture_len(ROPE_HEAD_DIM),
         rotary_dim: ROPE_ROTARY_DIM as usize,
         positions: &ROPE_POSITIONS,
         cache: &ROPE_CACHE,
@@ -249,10 +250,10 @@ fn run_kv_cache_dtype(ctx: &Context, stream: &Stream, dtype: u32) -> Result<(), 
             k: &KV_K,
             v: &KV_V,
             slot_mapping: &KV_SLOTS,
-            num_blocks: KV_CACHE_SHAPE[0] as usize,
-            block_size: KV_CACHE_SHAPE[1] as usize,
-            num_kv_heads: KV_CACHE_SHAPE[2] as usize,
-            head_dim: KV_CACHE_SHAPE[3] as usize,
+            num_blocks: fixture_len(KV_CACHE_SHAPE[0]),
+            block_size: fixture_len(KV_CACHE_SHAPE[1]),
+            num_kv_heads: fixture_len(KV_CACHE_SHAPE[2]),
+            head_dim: fixture_len(KV_CACHE_SHAPE[3]),
         };
         golden::kv_cache_write(&mut golden_input)?;
     }
@@ -508,7 +509,10 @@ pub(crate) fn sample(plugin: &Plugin, dtypes: &[u32]) -> Result<String, String> 
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep operation parameters in backend contract order"
+)]
 fn sample_tokens(
     ctx: &Context,
     stream: &Stream,

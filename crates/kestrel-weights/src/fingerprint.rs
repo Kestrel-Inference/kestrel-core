@@ -72,8 +72,7 @@ fn hash_file(path: &std::path::Path) -> Result<u128, WeightError> {
         let tail_start = len - SAMPLE_BYTES;
         file.seek(SeekFrom::Start(tail_start))
             .map_err(|error| io_error(&path_string, &error))?;
-        let mut tail =
-            vec![0_u8; usize::try_from(SAMPLE_BYTES).expect("64 KiB sample fits in usize")];
+        let mut tail = vec![0_u8; sample_len];
         file.read_exact(&mut tail)
             .map_err(|error| io_error(&path_string, &error))?;
         digest.update_u64(tail.len() as u64);

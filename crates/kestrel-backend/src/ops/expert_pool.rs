@@ -7,7 +7,6 @@ pub use quant_kind::HostQuantKind;
 
 use std::collections::HashSet;
 use std::ffi::c_void;
-use std::mem::size_of;
 use std::ptr::null_mut;
 use std::sync::Arc;
 
@@ -116,7 +115,7 @@ impl<'a> HostQuantMatrix<'a> {
 
     pub(crate) fn raw(&self) -> KestrelHostQuantMatrix {
         KestrelHostQuantMatrix {
-            struct_size: size_of::<KestrelHostQuantMatrix>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<KestrelHostQuantMatrix>(),
             quant_kind: self.kind.abi_quant_kind(),
             rows: self.rows,
             cols: self.cols,

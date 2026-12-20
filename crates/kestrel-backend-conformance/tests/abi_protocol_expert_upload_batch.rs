@@ -120,7 +120,10 @@ unsafe fn read_bytes(
     bytes
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Fixtures specify independent tensor shapes and reference inputs"
+)]
 unsafe fn run_cached(
     api: &KestrelBackendApi,
     context: *mut KestrelContext,

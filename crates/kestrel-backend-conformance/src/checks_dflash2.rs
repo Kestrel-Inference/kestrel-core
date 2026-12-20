@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::harness::fixture_dim;
 use kestrel_backend::{Buffer, Context, Plugin, Stream, TopkArgs};
 use kestrel_backend_abi::{KESTREL_DTYPE_F32, KESTREL_DTYPE_UINT32};
 use kestrel_model_dflash2_ext::{
@@ -56,10 +57,10 @@ fn verify_conv(ops: &Dflash2Ops, ctx: &Context, stream: &Stream, dtype: u32) -> 
                 delta: dense_view(&delta_buffer, dtype, &[tokens as u64, delta_width as u64])?,
                 base_kernel,
                 out: dense_view(&out_buffer, dtype, &[tokens as u64, hidden as u64])?,
-                hidden_size: hidden as u32,
-                group_size: group as u32,
-                kernel_size: kernel as u32,
-                block_size: block as u32,
+                hidden_size: fixture_dim(hidden),
+                group_size: fixture_dim(group),
+                kernel_size: fixture_dim(kernel),
+                block_size: fixture_dim(block),
                 side,
             },
         )
@@ -164,11 +165,11 @@ fn verify_attention(
                 positions: dense_view(&position_buffer, KESTREL_DTYPE_UINT32, &[tokens as u64])?,
                 softmax_scale: scale,
                 window_left: geometry.window_left as u32,
-                ring_size: geometry.ring_size as u32,
-                num_q_heads: geometry.q_heads as u32,
-                num_kv_heads: geometry.kv_heads as u32,
-                head_dim: geometry.head_dim as u32,
-                block_size: geometry.block_size as u32,
+                ring_size: fixture_dim(geometry.ring_size),
+                num_q_heads: fixture_dim(geometry.q_heads),
+                num_kv_heads: fixture_dim(geometry.kv_heads),
+                head_dim: fixture_dim(geometry.head_dim),
+                block_size: fixture_dim(geometry.block_size),
             },
         )
         .map_err(|error| format!("dflash2_attention {positions:?} failed: {error}"))?;
@@ -221,9 +222,9 @@ fn verify_topk(ctx: &Context, stream: &Stream, dtype: u32) -> Result<(), String>
                 KESTREL_DTYPE_F32,
                 &[rows as u64, k as u64],
             )?),
-            rows: rows as u32,
-            vocab: vocab as u32,
-            k: k as u32,
+            rows: fixture_dim(rows),
+            vocab: fixture_dim(vocab),
+            k: fixture_dim(k),
         },
     )
     .map_err(|error| format!("topk failed: {error}"))?;
@@ -248,9 +249,9 @@ fn verify_topk(ctx: &Context, stream: &Stream, dtype: u32) -> Result<(), String>
                 &[rows as u64, k as u64],
             )?,
             out_values: None,
-            rows: rows as u32,
-            vocab: vocab as u32,
-            k: k as u32,
+            rows: fixture_dim(rows),
+            vocab: fixture_dim(vocab),
+            k: fixture_dim(k),
         },
     )
     .map_err(|error| format!("topk optional values failed: {error}"))?;
@@ -295,9 +296,9 @@ fn verify_topk(ctx: &Context, stream: &Stream, dtype: u32) -> Result<(), String>
                 KESTREL_DTYPE_F32,
                 &[wide_rows as u64, wide_k as u64],
             )?),
-            rows: wide_rows as u32,
-            vocab: wide_vocab as u32,
-            k: wide_k as u32,
+            rows: fixture_dim(wide_rows),
+            vocab: fixture_dim(wide_vocab),
+            k: fixture_dim(wide_k),
         },
     )
     .map_err(|error| format!("wide topk failed: {error}"))?;
@@ -430,12 +431,12 @@ fn verify_selector(
                 } else {
                     None
                 },
-                anchor_id: anchor_id as u32,
+                anchor_id: fixture_dim(anchor_id),
                 temperature,
-                rows: rows as u32,
-                topk: topk as u32,
-                rank: rank as u32,
-                vocab: vocab as u32,
+                rows: fixture_dim(rows),
+                topk: fixture_dim(topk),
+                rank: fixture_dim(rank),
+                vocab: fixture_dim(vocab),
             },
         )
         .map_err(|error| format!("dflash2_selector {label} failed: {error}"))?;

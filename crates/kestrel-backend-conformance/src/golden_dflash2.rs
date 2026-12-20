@@ -84,7 +84,7 @@ pub(crate) fn dflash2_attention_golden(
             let mut sum = 0.0_f64;
             let mut accum = vec![0.0_f64; d];
             for k in start..=position {
-                let slot = (k % geometry.ring_size as u64) as usize;
+                let slot = crate::harness::fixture_len(k % geometry.ring_size as u64);
                 let kv_base = (slot * geometry.kv_heads + kvh) * d;
                 let mut dot = 0.0_f64;
                 for dim in 0..d {
@@ -147,7 +147,7 @@ pub(crate) fn topk_golden(
         let mut items: Vec<(f32, u32)> = row_logits
             .iter()
             .enumerate()
-            .map(|(index, &value)| (normalize_logit(value), index as u32))
+            .map(|(index, &value)| (normalize_logit(value), crate::harness::fixture_dim(index)))
             .collect();
         items.sort_unstable_by(|left, right| {
             right

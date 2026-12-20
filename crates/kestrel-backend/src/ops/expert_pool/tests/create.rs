@@ -23,7 +23,10 @@ struct CreateCapture {
 
 static CREATE_CAPTURE: Mutex<Option<CreateCapture>> = Mutex::new(None);
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Fixtures specify independent tensor shapes and reference inputs"
+)]
 unsafe extern "C" fn capture_create(
     _context: *mut KestrelContext,
     max_slots: u32,

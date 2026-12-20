@@ -11,6 +11,7 @@ mod package;
 pub mod sampling;
 pub mod spec_sampling;
 pub mod thinking;
+mod tier_budget;
 mod transfer;
 pub mod types;
 pub mod vram;

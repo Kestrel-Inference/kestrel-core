@@ -189,7 +189,7 @@ pub struct KestrelVisionApi {
 impl KestrelVisionNormalizePatchifyArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             src: empty_tensor_view(),
             dst: empty_tensor_view(),
@@ -206,7 +206,7 @@ impl KestrelVisionNormalizePatchifyArgs {
 impl KestrelVisionLayernormArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             input: empty_tensor_view(),
             weight: empty_tensor_view(),
@@ -223,7 +223,7 @@ impl KestrelVisionLayernormArgs {
 impl KestrelVisionGeluArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             input: empty_tensor_view(),
             out: empty_tensor_view(),
@@ -236,7 +236,7 @@ impl KestrelVisionGeluArgs {
 impl KestrelVisionRope2dArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             q: empty_tensor_view(),
             k: empty_tensor_view(),
@@ -253,7 +253,7 @@ impl KestrelVisionRope2dArgs {
 impl KestrelVisionVarlenSdpaArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             q: empty_tensor_view(),
             k: empty_tensor_view(),
@@ -273,7 +273,7 @@ impl KestrelVisionVarlenSdpaArgs {
 impl KestrelVisionSpatialMergeArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             input: empty_tensor_view(),
             output: empty_tensor_view(),
@@ -290,7 +290,7 @@ impl KestrelVisionSpatialMergeArgs {
 impl KestrelVisionRowGatherArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             src: empty_tensor_view(),
             indices: empty_tensor_view(),
@@ -302,7 +302,7 @@ impl KestrelVisionRowGatherArgs {
 impl KestrelVisionScatterEmbedArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             src: empty_tensor_view(),
             positions: empty_tensor_view(),
@@ -318,7 +318,7 @@ impl KestrelVisionScatterEmbedArgs {
 impl KestrelVisionApi {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             version: KESTREL_VISION_EXT_VERSION,
             abi_major: KESTREL_VISION_EXT_ABI_MAJOR,
             abi_minor: KESTREL_VISION_EXT_ABI_MINOR,

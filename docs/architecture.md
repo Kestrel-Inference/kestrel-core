@@ -1,5 +1,19 @@
 # Kestrel v1 Architecture
 
+## Request and dependency boundaries
+
+HTTP and CLI adapters validate input and construct requests. The engine coordinates
+loading, execution, cancellation and cleanup. Planning owns capacity decisions.
+KV and storage own cache lifetimes and page I/O. A model package translates
+checkpoint geometry into a plan and executes its forward pass through backend
+contracts. Hardware-specific allocation, copies and kernels stay in the plugin.
+
+See [memory placement and its limits](memory.md) and [delivery checks](delivery.md).
+A device budget is an estimate. Only a completed run with the target checkpoint
+establishes usable context length and speed.
+
+## Components
+
 Kestrel is split into independently versioned repositories that meet only at
 versioned C ABIs:
 

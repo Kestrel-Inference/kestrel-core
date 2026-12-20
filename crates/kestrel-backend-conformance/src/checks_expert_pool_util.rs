@@ -11,7 +11,10 @@ pub(crate) fn abi_quant_kind(kind: HostQuantKind) -> u32 {
     kind.abi_quant_kind()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep operation parameters in backend contract order"
+)]
 pub(crate) fn route_with(
     ctx: &Context,
     stream: &Stream,
@@ -49,7 +52,10 @@ pub(crate) fn prepare_dense(
     prepare_host_weight(ctx, dtype, &[rows as u64, cols as u64], values)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep operation parameters in backend contract order"
+)]
 pub(crate) fn cached_with(
     ctx: &Context,
     stream: &Stream,

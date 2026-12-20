@@ -15,9 +15,9 @@ pub const KESTREL_QWEN4_OPS_EXT_VERSION: u32 = 1;
 pub const KESTREL_QWEN4_QSA_EXT_NAME: &CStr = c"qwen4.qsa.ops";
 pub const KESTREL_QWEN4_QSA_EXT_VERSION: u32 = 1;
 pub const KESTREL_QWEN4_OPS_EXT_V1_SIZE: u32 =
-    core::mem::size_of::<KestrelQwen4OpsExtensionV1>() as u32;
+    kestrel_backend_abi::abi_size::<KestrelQwen4OpsExtensionV1>();
 pub const KESTREL_QWEN4_QSA_EXT_V1_SIZE: u32 =
-    core::mem::size_of::<KestrelQwen4QsaExtensionV1>() as u32;
+    kestrel_backend_abi::abi_size::<KestrelQwen4QsaExtensionV1>();
 
 pub const KESTREL_GDN_FLAG_SIGMOID_GATE: u32 = 1 << 0;
 pub const KESTREL_QSA_INDEXER_FLAG_INTERLEAVED: u32 = 1 << 0;
@@ -253,7 +253,7 @@ pub struct KestrelQwen4QsaExtensionV1 {
 impl KestrelGdnCoreArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             qkv: empty_tensor_view(),
             z: empty_tensor_view(),
@@ -283,7 +283,7 @@ impl KestrelGdnCoreArgs {
 impl KestrelHyperConnectionPreArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             input: empty_tensor_view(),
             norm_weight: empty_tensor_view(),
@@ -304,7 +304,7 @@ impl KestrelHyperConnectionPreArgs {
 impl KestrelHyperConnectionPostArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             residual: empty_tensor_view(),
             block_out: empty_tensor_view(),
@@ -321,7 +321,7 @@ impl KestrelHyperConnectionPostArgs {
 impl KestrelPleForwardArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             hyper: empty_tensor_view(),
             ngram_rows: empty_tensor_view(),
@@ -351,7 +351,7 @@ impl KestrelPleForwardArgs {
 impl KestrelPleEmbeddedArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             hyper: empty_tensor_view(),
             embeddings: empty_tensor_view(),
@@ -379,7 +379,7 @@ impl KestrelPleEmbeddedArgs {
 impl KestrelQsaIndexerArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             q: empty_tensor_view(),
             k_raw: empty_tensor_view(),
@@ -408,7 +408,7 @@ impl KestrelQsaIndexerArgs {
 impl KestrelQsaAttentionArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             flags: 0,
             q: empty_tensor_view(),
             k_cache: empty_tensor_view(),
@@ -432,7 +432,7 @@ impl KestrelQsaAttentionArgs {
 impl KestrelQwen4OpsExtensionV1 {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             version: KESTREL_QWEN4_OPS_EXT_VERSION,
             gdn_core: None,
             hyper_connection_pre: None,
@@ -446,7 +446,7 @@ impl KestrelQwen4OpsExtensionV1 {
 impl KestrelQwen4QsaExtensionV1 {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             version: KESTREL_QWEN4_QSA_EXT_VERSION,
             qsa_indexer: None,
             qsa_attention: None,

@@ -221,7 +221,7 @@ pub(crate) fn qsa_indexer_golden(
                 }
             }
             state.tail_pos[slot] = if tail_count > 0 {
-                group_start_pos as u32
+                crate::harness::fixture_dim(group_start_pos)
             } else {
                 0
             };

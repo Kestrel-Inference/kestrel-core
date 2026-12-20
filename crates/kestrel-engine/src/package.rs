@@ -19,6 +19,7 @@ use crate::types::{
 pub struct PackageEngine {
     engine: ModelEngine,
     metadata: ModelPackageMetadata,
+    _tiers: crate::tier_budget::Lease<'static>,
 }
 
 fn create_config(
@@ -49,11 +50,16 @@ impl PackageEngine {
         let package = ModelPackage::load(package_path)
             .map_err(|error| EngineError::Backend(error.to_string()))?;
         let metadata = package.metadata().clone();
-        let create = create_config(backend, model_dir, &config);
+        let mut create = create_config(backend, model_dir, &config);
+        let tiers = crate::tier_budget::admit(&mut create.options)?;
         let engine = package
             .create_engine(&create)
             .map_err(|error| EngineError::Backend(error.to_string()))?;
-        Ok(Self { engine, metadata })
+        Ok(Self {
+            engine,
+            metadata,
+            _tiers: tiers,
+        })
     }
 
     pub fn metadata(&self) -> &ModelPackageMetadata {

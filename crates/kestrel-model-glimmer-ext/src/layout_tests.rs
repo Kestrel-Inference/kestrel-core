@@ -1,6 +1,12 @@
 use core::mem::{align_of, offset_of, size_of};
 
-use crate::*;
+use crate::{
+    KESTREL_GLIMMER_ATTENTION_FLAG_CAUSAL, KESTREL_GLIMMER_EXT_NAME, KESTREL_GLIMMER_EXT_V1_SIZE,
+    KESTREL_GLIMMER_EXT_VERSION, KESTREL_GLIMMER_KV_QUANT_FP8, KESTREL_GLIMMER_KV_QUANT_INT8,
+    KESTREL_GLIMMER_KV_QUANT_W4, KestrelGlimmerExtensionV1, KestrelGlimmerKvWriteQuantArgs,
+    KestrelGlimmerLogitSoftcapArgs, KestrelGlimmerPagedAttentionQuantArgs,
+    empty_glimmer_extension_v1,
+};
 
 #[test]
 fn constants_match_contract() {

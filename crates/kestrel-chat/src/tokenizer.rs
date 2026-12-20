@@ -236,6 +236,10 @@ fn push_unique(ids: &mut Vec<u32>, id: u32) {
     }
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "Shared test fixtures abort the test on setup failure"
+)]
 pub mod test_fixture {
     use std::fs;
     use std::path::{Path, PathBuf};

@@ -10,7 +10,10 @@ use super::common::{
 };
 use super::{DraftBlockProposal, DraftRuntime, DraftRuntimeError as ModelError, dflash_slot_error};
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 pub(super) fn propose_block(
     draft: &mut DraftRuntime,
     ctx: &Context,

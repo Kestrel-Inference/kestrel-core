@@ -153,7 +153,10 @@ pub(crate) fn view_at<'a>(
     TensorView::dense_at(buffer, dtype, shape, byte_offset).map_err(backend_error)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 pub(crate) fn embedding_lookup(
     ctx: &Context,
     stream: &Stream,
@@ -176,7 +179,10 @@ pub(crate) fn embedding_lookup(
     .map_err(backend_error)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 pub(crate) fn gemm_view(
     ctx: &Context,
     stream: &Stream,
@@ -201,7 +207,10 @@ pub(crate) fn gemm_view(
     ctx.gemm(stream, &args).map_err(backend_error)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 pub(crate) fn gemm_buffer(
     ctx: &Context,
     stream: &Stream,
@@ -229,7 +238,10 @@ pub(crate) fn gemm_buffer(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 pub(crate) fn rms_norm_buffers(
     ctx: &Context,
     stream: &Stream,
@@ -256,7 +268,10 @@ pub(crate) fn rms_norm_buffers(
     .map_err(backend_error)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 pub(crate) fn rope_in_place(
     ctx: &Context,
     stream: &Stream,
@@ -291,7 +306,10 @@ pub(crate) fn rope_in_place(
     ctx.rope(stream, &rope_args).map_err(backend_error)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 pub(crate) fn write_ring(
     ctx: &Context,
     stream: &Stream,

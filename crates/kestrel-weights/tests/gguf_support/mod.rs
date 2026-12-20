@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "Each integration binary uses a subset of the shared fixture"
+)]
 
 use crate::common::{TempDir, encode};
 use kestrel_backend_abi::{KESTREL_DTYPE_BF16, KESTREL_DTYPE_F16, KESTREL_DTYPE_F32};

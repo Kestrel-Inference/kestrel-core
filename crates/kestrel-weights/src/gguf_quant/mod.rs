@@ -62,7 +62,10 @@ const GGML_TYPE_IQ1_M: u32 = 29;
 /// Native GGML block quantization descriptors decoded directly from stored
 /// block bytes without expanding a whole matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(non_camel_case_types)]
+#[allow(
+    non_camel_case_types,
+    reason = "Keep quantization names aligned with the wire format"
+)]
 pub enum GgufQuantType {
     Q4_0,
     Q4_1,

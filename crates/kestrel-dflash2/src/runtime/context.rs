@@ -5,7 +5,10 @@ use kestrel_backend::{Context, Stream};
 use super::common::{gemm_buffer, gemm_view, rms_norm_buffers, rope_in_place, view_at, write_ring};
 use super::{DraftRuntime, DraftRuntimeError as ModelError, DraftTaps, dflash_slot_error};
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 pub(super) fn append_context_taps(
     draft: &mut DraftRuntime,
     ctx: &Context,

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "Each integration binary uses a subset of the shared fixture"
+)]
 
 use kestrel_quant::{NativeQuantFormat, NativeQuantMatrixRef, silu_f32};
 use kestrel_weights::{GgufQuantType, MX_BLOCK_ELEMENTS, MxFormat, dequantize_gguf_quant_f32};

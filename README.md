@@ -6,7 +6,11 @@ application serving on heterogeneous hardware with byte-budgeted
 VRAM / RAM / SSD tiers, minimal per-architecture releases, and strict
 vendor/model neutrality in the host.
 
-Current release: **Kestrel v1.0** (Backend Plugin ABI v1.0, Model Package ABI v1.0).
+Current contracts are Backend Plugin ABI v1.0 and Model Package ABI v1.0.
+
+Read [architecture](docs/architecture.md), [memory placement](docs/memory.md)
+and [verification](docs/delivery.md). Device size is an input to planning.
+Tier availability depends on the model package and checkpoint format.
 
 ## Repositories
 
@@ -27,53 +31,33 @@ All repositories live under `github.com/Kestrel-Inference`:
 loads whichever backend plugin and model package you point it at over the
 versioned C ABI (`plugin.json` / `model.json` + shared library).
 
-## Build
+## Build and run
+
+From the core checkout, place independently cloned repositories next to it.
+Use Rust from rust-toolchain.toml. The following example uses Bash on Linux,
+the CPU reference backend and Qwen4. Set MODEL_DIR to a local checkpoint.
 
 ```bash
+git clone https://github.com/Kestrel-Inference/kestrel-backend-cpu.git ../kestrel-backend-cpu
+git clone https://github.com/Kestrel-Inference/kestrel-model-qwen4.git ../kestrel-model-qwen4
+export CARGO_TARGET_DIR="$PWD/crates/target"
 cargo build --release --manifest-path crates/Cargo.toml -p kestrel-cli
+cargo build --release --manifest-path ../kestrel-backend-cpu/Cargo.toml
+cargo build --release --manifest-path ../kestrel-model-qwen4/Cargo.toml
+bin="$CARGO_TARGET_DIR/release"
+"$bin/kestrel" conformance --plugin "$bin/libkestrel_backend_cpu.so"
+"$bin/kestrel" serve --plugin "$bin/libkestrel_backend_cpu.so" \
+  --model "$MODEL_DIR" --model-package "$bin/libkestrel_model_qwen4.so"
 ```
 
-The binary is `crates/target/release/kestrel` (`kestrel.exe` on Windows).
+Windows uses `kestrel.exe`, `kestrel_backend_cpu.dll` and
+`kestrel_model_qwen4.dll`. For GPU inference build the backend for the target
+architecture and pass its generated `build/plugin.json`. Model packages pin
+core by tag. Use `scripts/linked.sh` to exercise unpublished changes locally.
 
-### Backends (fetch only what you need)
-
-```bash
-# CPU reference backend
-git clone https://github.com/Kestrel-Inference/kestrel-backend-cpu.git backends/cpu
-cargo build --manifest-path backends/cpu/Cargo.toml --release
-
-# NVIDIA backend (sm_75 example)
-git clone https://github.com/Kestrel-Inference/kestrel-backend-nvidia.git backends/nvidia
-KESTREL_CUDA_ENV_SH="<path to CUDA env script if needed>" \
-  KESTREL_NVIDIA_ARCH=sm_75 bash backends/nvidia/build.sh
-```
-
-### Model packages (fetch only what you need)
-
-```bash
-git clone https://github.com/Kestrel-Inference/kestrel-model-qwen4.git models/qwen4
-cargo build --manifest-path models/qwen4/Cargo.toml --release
-```
-
-Each model repository pins `kestrel-core` by git tag `v1.0.0`; bump the tag and
-`cargo update` when upgrading core.
-
-## Run
-
-```bash
-./crates/target/release/kestrel conformance \
-  --plugin crates/target/release/kestrel_backend_cpu.dll
-
-./crates/target/release/kestrel serve \
-  --plugin crates/target/release/kestrel_backend_cpu.dll \
-  --model /path/to/checkpoint \
-  --model-package path/to/staged/model/package
-```
-
-Endpoints: `/health`, `/metrics`, `/v1/models`, `/v1/completions`,
-`/v1/chat/completions`, `/tokenize`. Optional `--api-key KEY` protects
-non-health routes with `Authorization: Bearer` or `x-api-key`. Images are
-accepted for vision-capable model packages (`vision` capability).
+Endpoints include `/health`, `/metrics`, `/v1/models`, `/v1/completions`,
+`/v1/chat/completions` and `/tokenize`. Optional `--api-key KEY` protects
+non-health routes. Images require a vision-capable model package.
 
 ## Contracts
 
@@ -95,9 +79,10 @@ cargo test --manifest-path crates/Cargo.toml --workspace
 bash scripts/check.sh
 ```
 
-CPU-only integration smoke tests that require a backend plugin are skipped
-unless `KESTREL_REF_PLUGIN_PATH` (or `KESTREL_BACKEND_PLUGIN`) points at a built
-plugin. C99/C++20 ABI layout probes are run by `scripts/check_abi.sh`.
+Use `bash scripts/check.sh --all` for the checked-out sibling repositories.
+Set `KESTREL_REF_PLUGIN_PATH` for core-only integration and
+`KESTREL_NVIDIA_PLUGIN` for device conformance. C99/C++20 probes are included.
+External checkpoint checks require their documented inputs.
 
 ## License
 

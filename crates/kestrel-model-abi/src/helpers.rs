@@ -4,7 +4,7 @@ use crate::vtable::KestrelModelApi;
 
 pub const fn empty_model_plugin_info() -> KestrelModelPluginInfo {
     KestrelModelPluginInfo {
-        struct_size: core::mem::size_of::<KestrelModelPluginInfo>() as u32,
+        struct_size: kestrel_backend_abi::abi_size::<KestrelModelPluginInfo>(),
         abi_major: KESTREL_MODEL_ABI_MAJOR,
         abi_minor: KESTREL_MODEL_ABI_MINOR,
         reserved0: 0,
@@ -49,7 +49,7 @@ pub const fn empty_model_token_buffer() -> KestrelModelTokenBuffer {
 
 pub const fn empty_model_create_args() -> KestrelModelCreateArgs {
     KestrelModelCreateArgs {
-        struct_size: core::mem::size_of::<KestrelModelCreateArgs>() as u32,
+        struct_size: kestrel_backend_abi::abi_size::<KestrelModelCreateArgs>(),
         flags: 0,
         model_dir: core::ptr::null(),
         backend_plugin_path: core::ptr::null(),
@@ -66,7 +66,7 @@ pub const fn empty_model_create_args() -> KestrelModelCreateArgs {
 
 pub const fn empty_model_protocol_create_args() -> KestrelModelProtocolCreateArgs {
     KestrelModelProtocolCreateArgs {
-        struct_size: core::mem::size_of::<KestrelModelProtocolCreateArgs>() as u32,
+        struct_size: kestrel_backend_abi::abi_size::<KestrelModelProtocolCreateArgs>(),
         flags: 0,
         model_dir: core::ptr::null(),
         options_json: empty_model_bytes(),
@@ -76,7 +76,7 @@ pub const fn empty_model_protocol_create_args() -> KestrelModelProtocolCreateArg
 
 pub const fn empty_model_tokenize_args() -> KestrelModelTokenizeArgs {
     KestrelModelTokenizeArgs {
-        struct_size: core::mem::size_of::<KestrelModelTokenizeArgs>() as u32,
+        struct_size: kestrel_backend_abi::abi_size::<KestrelModelTokenizeArgs>(),
         flags: 0,
         text: empty_model_bytes(),
         reserved0: 0,
@@ -85,7 +85,7 @@ pub const fn empty_model_tokenize_args() -> KestrelModelTokenizeArgs {
 
 pub const fn empty_model_detokenize_args() -> KestrelModelDetokenizeArgs {
     KestrelModelDetokenizeArgs {
-        struct_size: core::mem::size_of::<KestrelModelDetokenizeArgs>() as u32,
+        struct_size: kestrel_backend_abi::abi_size::<KestrelModelDetokenizeArgs>(),
         flags: 0,
         tokens: empty_model_token_span(),
         reserved0: 0,
@@ -94,7 +94,7 @@ pub const fn empty_model_detokenize_args() -> KestrelModelDetokenizeArgs {
 
 pub const fn empty_model_media_info() -> KestrelModelMediaInfo {
     KestrelModelMediaInfo {
-        struct_size: core::mem::size_of::<KestrelModelMediaInfo>() as u32,
+        struct_size: kestrel_backend_abi::abi_size::<KestrelModelMediaInfo>(),
         flags: 0,
         media_index: 0,
         kind: 0,
@@ -109,7 +109,7 @@ pub const fn empty_model_media_info() -> KestrelModelMediaInfo {
 
 pub const fn empty_model_media_item() -> KestrelModelMediaItem {
     KestrelModelMediaItem {
-        struct_size: core::mem::size_of::<KestrelModelMediaItem>() as u32,
+        struct_size: kestrel_backend_abi::abi_size::<KestrelModelMediaItem>(),
         flags: 0,
         media_index: 0,
         kind: 0,
@@ -131,7 +131,7 @@ pub const fn empty_model_media_item() -> KestrelModelMediaItem {
 
 pub const fn empty_model_chat_args() -> KestrelModelChatArgs {
     KestrelModelChatArgs {
-        struct_size: core::mem::size_of::<KestrelModelChatArgs>() as u32,
+        struct_size: kestrel_backend_abi::abi_size::<KestrelModelChatArgs>(),
         flags: 0,
         request_json: empty_model_bytes(),
         reserved0: 0,
@@ -143,7 +143,7 @@ pub const fn empty_model_chat_args() -> KestrelModelChatArgs {
 
 pub const fn empty_model_chat_output() -> KestrelModelChatOutput {
     KestrelModelChatOutput {
-        struct_size: core::mem::size_of::<KestrelModelChatOutput>() as u32,
+        struct_size: kestrel_backend_abi::abi_size::<KestrelModelChatOutput>(),
         flags: 0,
         thinking_budget_max: 0,
         thinking_close_token_id: 0,
@@ -155,7 +155,7 @@ pub const fn empty_model_chat_output() -> KestrelModelChatOutput {
 
 pub const fn empty_model_parser_args() -> KestrelModelParserArgs {
     KestrelModelParserArgs {
-        struct_size: core::mem::size_of::<KestrelModelParserArgs>() as u32,
+        struct_size: kestrel_backend_abi::abi_size::<KestrelModelParserArgs>(),
         flags: 0,
         options_json: empty_model_bytes(),
         reserved0: 0,
@@ -164,7 +164,7 @@ pub const fn empty_model_parser_args() -> KestrelModelParserArgs {
 
 pub const fn empty_model_parser_push_args() -> KestrelModelParserPushArgs {
     KestrelModelParserPushArgs {
-        struct_size: core::mem::size_of::<KestrelModelParserPushArgs>() as u32,
+        struct_size: kestrel_backend_abi::abi_size::<KestrelModelParserPushArgs>(),
         flags: 0,
         tokens: empty_model_token_span(),
         reserved0: 0,
@@ -173,7 +173,7 @@ pub const fn empty_model_parser_push_args() -> KestrelModelParserPushArgs {
 
 pub const fn empty_model_parser_output() -> KestrelModelParserOutput {
     KestrelModelParserOutput {
-        struct_size: core::mem::size_of::<KestrelModelParserOutput>() as u32,
+        struct_size: kestrel_backend_abi::abi_size::<KestrelModelParserOutput>(),
         flags: 0,
         events_json: empty_model_buffer(),
         error_text: empty_model_buffer(),
@@ -182,7 +182,7 @@ pub const fn empty_model_parser_output() -> KestrelModelParserOutput {
 
 pub const fn empty_model_request() -> KestrelModelRequest {
     KestrelModelRequest {
-        struct_size: core::mem::size_of::<KestrelModelRequest>() as u32,
+        struct_size: kestrel_backend_abi::abi_size::<KestrelModelRequest>(),
         flags: 0,
         prompt: core::ptr::null(),
         prompt_len: 0,
@@ -205,7 +205,7 @@ pub const fn empty_model_request() -> KestrelModelRequest {
 
 pub const fn empty_model_output() -> KestrelModelOutput {
     KestrelModelOutput {
-        struct_size: core::mem::size_of::<KestrelModelOutput>() as u32,
+        struct_size: kestrel_backend_abi::abi_size::<KestrelModelOutput>(),
         finish_reason: 0,
         tokens: core::ptr::null_mut(),
         tokens_capacity: 0,
@@ -216,7 +216,7 @@ pub const fn empty_model_output() -> KestrelModelOutput {
 
 pub const fn empty_model_batch_args() -> KestrelModelBatchArgs {
     KestrelModelBatchArgs {
-        struct_size: core::mem::size_of::<KestrelModelBatchArgs>() as u32,
+        struct_size: kestrel_backend_abi::abi_size::<KestrelModelBatchArgs>(),
         num_requests: 0,
         requests: core::ptr::null(),
         outputs: core::ptr::null_mut(),
@@ -232,7 +232,7 @@ pub const fn empty_model_batch_args() -> KestrelModelBatchArgs {
 
 pub const fn empty_model_stats() -> KestrelModelStats {
     KestrelModelStats {
-        struct_size: core::mem::size_of::<KestrelModelStats>() as u32,
+        struct_size: kestrel_backend_abi::abi_size::<KestrelModelStats>(),
         flags: 0,
         draft_rounds: 0,
         draft_proposed: 0,
@@ -277,7 +277,7 @@ pub const fn empty_model_stats() -> KestrelModelStats {
 impl KestrelModelApi {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<Self>(),
             abi_major: KESTREL_MODEL_ABI_MAJOR,
             abi_minor: KESTREL_MODEL_ABI_MINOR,
             flags: 0,

@@ -68,6 +68,31 @@ fn request(model: PlanModel, pipeline_stages: usize) -> PlanRequest {
     }
 }
 
+#[test]
+fn eight_gib_streams_a_single_layer_and_preserves_explicit_kv() {
+    let mut req = request(model(), 1);
+    req.model.weight_bytes = 14 * GIB;
+    let mut caps = caps_with_dtypes(&[KESTREL_DTYPE_F16]);
+    caps.vram_total_bytes = 8 * GIB;
+    caps.vram_free_bytes = 7 * GIB;
+    let devices = [candidate("test", 0, caps)];
+    let (plan, streamed) =
+        super::plan_with_layer_streaming(&devices, &req, GIB, 2 * GIB, false).unwrap();
+    assert!(streamed);
+    assert_eq!(plan.stages[0].num_kv_blocks, 128);
+    assert_eq!(plan.max_context, 128);
+    assert!(matches!(
+        super::plan_with_layer_streaming(&devices, &req, 5 * GIB, 2 * GIB, false),
+        Err(PlanError::InsufficientMemory(_))
+    ));
+    req.model.weight_bytes = 3 * GIB;
+    assert!(
+        !super::plan_with_layer_streaming(&devices, &req, GIB, 2 * GIB, false)
+            .unwrap()
+            .1
+    );
+}
+
 fn all_float_caps() -> DeviceCaps {
     caps_with_dtypes(&[KESTREL_DTYPE_F16, KESTREL_DTYPE_BF16, KESTREL_DTYPE_F32])
 }

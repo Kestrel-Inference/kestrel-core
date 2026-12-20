@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::golden_qwen4;
+use crate::harness::fixture_dim;
 use crate::harness::{
     SKIP_PREFIX, allocate, allocation_bytes, compare_close, dense_view, download_f32,
     is_unsupported_error, open_session, prepare_host_weight, representable_values, run_for_dtypes,
@@ -160,9 +161,9 @@ fn verify_hyper(ops: &Qwen4Ops, ctx: &Context, stream: &Stream, dtype: u32) -> R
                 mixed_out: mixed_view,
                 inject_out: Some(inject_out_view),
                 eps: 1e-5,
-                hc_count: hc as u32,
-                hidden_size: hidden as u32,
-                lowrank: lowrank as u32,
+                hc_count: fixture_dim(hc),
+                hidden_size: fixture_dim(hidden),
+                lowrank: fixture_dim(lowrank),
             },
         )
         .map_err(|error| format!("hyper_connection_pre failed: {error}"))?;
@@ -217,9 +218,9 @@ fn verify_hyper(ops: &Qwen4Ops, ctx: &Context, stream: &Stream, dtype: u32) -> R
                 mixed_out: mixed_view,
                 inject_out: None,
                 eps: 1e-5,
-                hc_count: hc as u32,
-                hidden_size: hidden as u32,
-                lowrank: lowrank as u32,
+                hc_count: fixture_dim(hc),
+                hidden_size: fixture_dim(hidden),
+                lowrank: fixture_dim(lowrank),
             },
         )
         .map_err(|error| format!("hyper_connection_pre absent inject failed: {error}"))?;
@@ -264,8 +265,8 @@ fn verify_hyper(ops: &Qwen4Ops, ctx: &Context, stream: &Stream, dtype: u32) -> R
                 block_out: block_view,
                 inject_w: inject_view,
                 out: out_view,
-                hc_count: hc as u32,
-                hidden_size: hidden as u32,
+                hc_count: fixture_dim(hc),
+                hidden_size: fixture_dim(hidden),
             },
         )
         .map_err(|error| format!("hyper_connection_post failed: {error}"))?;
@@ -293,8 +294,8 @@ fn verify_hyper(ops: &Qwen4Ops, ctx: &Context, stream: &Stream, dtype: u32) -> R
                 block_out: block_view,
                 inject_w: inject_view,
                 out: out_view,
-                hc_count: hc as u32,
-                hidden_size: hidden as u32,
+                hc_count: fixture_dim(hc),
+                hidden_size: fixture_dim(hidden),
             },
         )
         .map_err(|error| format!("hyper_connection_post alias failed: {error}"))?;
@@ -411,11 +412,11 @@ fn verify_moe(ctx: &Context, stream: &Stream, dtype: u32) -> Result<(), String> 
                 shared_gate_up: Some(&shared_gate_up),
                 shared_down: Some(&shared_down),
                 shared_gate_weight: Some(&shared_gate_weight),
-                num_experts: num_experts as u32,
-                top_k: top_k as u32,
-                moe_intermediate_size: intermediate as u32,
-                shared_intermediate_size: shared_intermediate as u32,
-                hidden_size: hidden as u32,
+                num_experts: fixture_dim(num_experts),
+                top_k: fixture_dim(top_k),
+                moe_intermediate_size: fixture_dim(intermediate),
+                shared_intermediate_size: fixture_dim(shared_intermediate),
+                hidden_size: fixture_dim(hidden),
                 norm_topk_prob: true,
             },
         ) {

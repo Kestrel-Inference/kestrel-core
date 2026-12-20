@@ -417,7 +417,10 @@ impl DraftWorkspace {
             .map_err(backend_error)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     pub(crate) fn upload_block_metadata(
         &mut self,
         ctx: &Context,

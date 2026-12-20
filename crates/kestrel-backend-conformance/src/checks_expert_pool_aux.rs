@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::harness::fixture_dim;
 use kestrel_backend::{Context, ExpertPoolLayout, HostQuantKind, HostQuantMatrix, Stream};
 use kestrel_backend_abi::{KESTREL_DTYPE_F32, KESTREL_DTYPE_UINT32};
 
@@ -58,10 +59,10 @@ fn pool_geometry(kind: HostQuantKind) -> PoolGeometry {
 
 fn pool_layout(geometry: &PoolGeometry, kind: HostQuantKind) -> ExpertPoolLayout {
     ExpertPoolLayout {
-        gate_up_rows: (2 * geometry.intermediate) as u32,
-        gate_up_cols: geometry.hidden as u32,
-        down_rows: geometry.hidden as u32,
-        down_cols: geometry.intermediate as u32,
+        gate_up_rows: fixture_dim(2 * geometry.intermediate),
+        gate_up_cols: fixture_dim(geometry.hidden),
+        down_rows: fixture_dim(geometry.hidden),
+        down_cols: fixture_dim(geometry.intermediate),
         quant_kind: kind,
     }
 }
@@ -76,14 +77,14 @@ fn quant_expert_matrices(
     for expert in 0..geometry.experts {
         gates.push(quant_matrix(
             code,
-            (2 * geometry.intermediate) as u32,
-            geometry.hidden as u32,
+            fixture_dim(2 * geometry.intermediate),
+            fixture_dim(geometry.hidden),
             100 + expert,
         )?);
         downs.push(quant_matrix(
             code,
-            geometry.hidden as u32,
-            geometry.intermediate as u32,
+            fixture_dim(geometry.hidden),
+            fixture_dim(geometry.intermediate),
             200 + expert,
         )?);
     }
@@ -108,7 +109,7 @@ pub(crate) fn verify_pool_and_cached(
     } = pool_geometry(kind);
     let layout = pool_layout(&geometry, kind);
     let pool = ctx
-        .create_expert_pool(max_slots as u32, layout)
+        .create_expert_pool(fixture_dim(max_slots), layout)
         .map_err(|error| format!("{:?} create_expert_pool failed: {error}", kind))?;
     let (gates, downs) = quant_expert_matrices(&geometry, kind)?;
 
@@ -117,16 +118,16 @@ pub(crate) fn verify_pool_and_cached(
     for (expert, slot) in [(0usize, 0u32), (2usize, 1u32)] {
         let gate_desc = HostQuantMatrix {
             kind,
-            rows: (2 * intermediate) as u32,
-            cols: hidden as u32,
+            rows: fixture_dim(2 * intermediate),
+            cols: fixture_dim(hidden),
             cache_key: 1_000 + expert as u64,
             data: &gates[expert].data,
             scales: &gates[expert].scales,
         };
         let down_desc = HostQuantMatrix {
             kind,
-            rows: hidden as u32,
-            cols: intermediate as u32,
+            rows: fixture_dim(hidden),
+            cols: fixture_dim(intermediate),
             cache_key: 2_000 + expert as u64,
             data: &downs[expert].data,
             scales: &downs[expert].scales,
@@ -211,9 +212,9 @@ pub(crate) fn verify_pool_and_cached(
                     KESTREL_DTYPE_F32,
                     &[tokens as u64, top_k as u64],
                 )?,
-                experts as u32,
-                top_k as u32,
-                hidden as u32,
+                fixture_dim(experts),
+                fixture_dim(top_k),
+                fixture_dim(hidden),
                 norm_topk,
             )
             .map_err(|error| format!("{label} route failed: {error}"))?;
@@ -268,15 +269,15 @@ pub(crate) fn verify_pool_and_cached(
                 shared_gate_up.as_ref(),
                 shared_down.as_ref(),
                 shared_gate_weight.as_ref(),
-                experts as u32,
-                top_k as u32,
-                intermediate as u32,
+                fixture_dim(experts),
+                fixture_dim(top_k),
+                fixture_dim(intermediate),
                 if mode > 0 {
-                    shared_intermediate as u32
+                    fixture_dim(shared_intermediate)
                 } else {
                     0
                 },
-                hidden as u32,
+                fixture_dim(hidden),
             )
             .map_err(|error| format!("{label} cached forward failed: {error}"))?;
             sync(stream)?;
@@ -343,11 +344,11 @@ pub(crate) fn verify_pool_and_cached(
         None,
         None,
         None,
-        experts as u32,
-        top_k as u32,
-        intermediate as u32,
+        fixture_dim(experts),
+        fixture_dim(top_k),
+        fixture_dim(intermediate),
         0,
-        hidden as u32,
+        fixture_dim(hidden),
     )
     .map_err(|error| format!("{:?} cached forward zero tokens failed: {error}", kind))?;
     sync(stream)?;
@@ -383,11 +384,11 @@ pub(crate) fn verify_pool_and_cached(
         None,
         None,
         None,
-        experts as u32,
-        top_k as u32,
-        intermediate as u32,
+        fixture_dim(experts),
+        fixture_dim(top_k),
+        fixture_dim(intermediate),
         0,
-        hidden as u32,
+        fixture_dim(hidden),
     )
     .map_err(|error| format!("{:?} zero-slot pool forward failed: {error}", kind))?;
     sync(stream)?;

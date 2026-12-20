@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::mem::size_of;
 use std::sync::Arc;
 
 use kestrel_backend_abi::{
@@ -19,7 +18,7 @@ use crate::inner::ContextInner;
 use crate::ops::HostQuantKind;
 
 const MAX_RANK: usize = KESTREL_MAX_TENSOR_RANK as usize;
-const WEIGHT_RANK: usize = 2;
+const WEIGHT_RANK: u32 = 2;
 
 struct DenseLayout {
     rank: u32,
@@ -90,7 +89,7 @@ impl<'a> TensorView<'a> {
 
     pub(crate) fn raw(&self) -> KestrelTensorView {
         KestrelTensorView {
-            struct_size: size_of::<KestrelTensorView>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<KestrelTensorView>(),
             dtype: self.dtype,
             quant: self.quant,
             buffer: self.buffer.raw(),
@@ -378,7 +377,7 @@ impl<'a> WeightView<'a> {
                 "native_quant requires a native GGUF/MX kind, got {kind:?}"
             )));
         }
-        if shape.len() != WEIGHT_RANK {
+        if shape.len() != WEIGHT_RANK as usize {
             return Err(BackendError::invalid_argument(format!(
                 "native weight rank must be {WEIGHT_RANK}, got {}",
                 shape.len()
@@ -402,7 +401,7 @@ impl<'a> WeightView<'a> {
             )));
         }
         let quant = KestrelQuantSchema {
-            struct_size: size_of::<KestrelQuantSchema>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<KestrelQuantSchema>(),
             kind: kind.abi_quant_kind(),
             storage_dtype: KESTREL_DTYPE_UINT8,
             scale_dtype: KESTREL_DTYPE_UNKNOWN,
@@ -452,7 +451,7 @@ impl<'a> WeightView<'a> {
                 "canonical quantized weights are symmetric; zero_points must be absent",
             ));
         }
-        if shape.len() != WEIGHT_RANK {
+        if shape.len() != WEIGHT_RANK as usize {
             return Err(BackendError::invalid_argument(format!(
                 "quantized weight rank must be {WEIGHT_RANK}, got {}",
                 shape.len()
@@ -531,7 +530,7 @@ impl<'a> WeightView<'a> {
             validate_nvfp4_scales_bytes(bytes)?;
         }
         let quant = KestrelQuantSchema {
-            struct_size: size_of::<KestrelQuantSchema>() as u32,
+            struct_size: kestrel_backend_abi::abi_size::<KestrelQuantSchema>(),
             kind,
             storage_dtype,
             scale_dtype,
@@ -556,7 +555,7 @@ impl<'a> WeightView<'a> {
         let mut raw = empty_weight_view();
         raw.dtype = self.dtype;
         raw.quant = self.quant;
-        raw.rank = WEIGHT_RANK as u32;
+        raw.rank = WEIGHT_RANK;
         raw.flags = self.flags;
         raw.shape = self.shape;
         raw.strides = self.strides;
@@ -639,7 +638,8 @@ fn dense_layout(shape: &[u64]) -> Result<DenseLayout, BackendError> {
             .ok_or_else(|| BackendError::invalid_argument("tensor shape size overflows u64"))?;
     }
     Ok(DenseLayout {
-        rank: rank as u32,
+        rank: u32::try_from(rank)
+            .map_err(|_| BackendError::invalid_argument("tensor rank exceeds u32"))?,
         shape: padded_shape,
         strides,
         numel: stride,
@@ -647,7 +647,7 @@ fn dense_layout(shape: &[u64]) -> Result<DenseLayout, BackendError> {
 }
 
 fn weight_layout(dtype: u32, shape: &[u64]) -> Result<(DenseLayout, u64), BackendError> {
-    if shape.len() != WEIGHT_RANK {
+    if shape.len() != WEIGHT_RANK as usize {
         return Err(BackendError::invalid_argument(format!(
             "weight rank must be {WEIGHT_RANK}, got {}",
             shape.len()
@@ -683,7 +683,7 @@ fn check_tensor_extent(
 }
 
 fn validate_quant_schema(quant: &KestrelQuantSchema) -> Result<(), BackendError> {
-    let base_size = size_of::<KestrelQuantSchema>() as u32;
+    let base_size = kestrel_backend_abi::abi_size::<KestrelQuantSchema>();
     if quant.struct_size < base_size {
         return Err(BackendError::invalid_argument(format!(
             "quant schema struct_size {} is smaller than {base_size}",

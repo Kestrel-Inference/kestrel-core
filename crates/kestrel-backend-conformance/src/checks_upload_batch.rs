@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::harness::fixture_dim;
 use kestrel_backend::{
     Context, ExpertPool, ExpertPoolLayout, ExpertUpload, HostQuantKind, HostQuantMatrix, Plugin,
     Stream,
@@ -52,10 +53,10 @@ fn canonical_geometry(kind: HostQuantKind) -> CanonGeometry {
 
 fn canonical_layout(geometry: &CanonGeometry, kind: HostQuantKind) -> ExpertPoolLayout {
     ExpertPoolLayout {
-        gate_up_rows: (2 * geometry.intermediate) as u32,
-        gate_up_cols: geometry.hidden as u32,
-        down_rows: geometry.hidden as u32,
-        down_cols: geometry.intermediate as u32,
+        gate_up_rows: fixture_dim(2 * geometry.intermediate),
+        gate_up_cols: fixture_dim(geometry.hidden),
+        down_rows: fixture_dim(geometry.hidden),
+        down_cols: fixture_dim(geometry.intermediate),
         quant_kind: kind,
     }
 }
@@ -70,14 +71,14 @@ fn canonical_matrices(
     for expert in 0..geometry.experts {
         gates.push(quant_matrix(
             code,
-            (2 * geometry.intermediate) as u32,
-            geometry.hidden as u32,
+            fixture_dim(2 * geometry.intermediate),
+            fixture_dim(geometry.hidden),
             500 + expert * 7,
         )?);
         downs.push(quant_matrix(
             code,
-            geometry.hidden as u32,
-            geometry.intermediate as u32,
+            fixture_dim(geometry.hidden),
+            fixture_dim(geometry.intermediate),
             700 + expert * 11,
         )?);
     }
@@ -93,15 +94,18 @@ fn matrix_descriptor<'a>(
 ) -> HostQuantMatrix<'a> {
     HostQuantMatrix {
         kind,
-        rows: rows as u32,
-        cols: cols as u32,
+        rows: fixture_dim(rows),
+        cols: fixture_dim(cols),
         cache_key,
         data: &matrix.data,
         scales: &matrix.scales,
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep operation parameters in backend contract order"
+)]
 fn run_cached(
     ctx: &Context,
     stream: &Stream,
@@ -139,11 +143,11 @@ fn run_cached(
         None,
         None,
         None,
-        geometry.experts as u32,
-        geometry.top_k as u32,
-        geometry.intermediate as u32,
+        fixture_dim(geometry.experts),
+        fixture_dim(geometry.top_k),
+        fixture_dim(geometry.intermediate),
         0,
-        geometry.hidden as u32,
+        fixture_dim(geometry.hidden),
     )
     .map_err(|error| format!("{label} cached forward failed: {error}"))?;
     sync(stream)?;
@@ -174,10 +178,10 @@ fn verify_canonical_batch(
     let layout = canonical_layout(&geometry, kind);
     let (gates, downs) = canonical_matrices(&geometry, kind)?;
     let single = ctx
-        .create_expert_pool(geometry.max_slots as u32, layout)
+        .create_expert_pool(fixture_dim(geometry.max_slots), layout)
         .map_err(|error| format!("{kind:?} single pool create failed: {error}"))?;
     let batch = ctx
-        .create_expert_pool(geometry.max_slots as u32, layout)
+        .create_expert_pool(fixture_dim(geometry.max_slots), layout)
         .map_err(|error| format!("{kind:?} batch pool create failed: {error}"))?;
     let gate_rows = 2 * geometry.intermediate;
     let down_rows = geometry.hidden;
@@ -203,7 +207,7 @@ fn verify_canonical_batch(
         single
             .upload(
                 stream,
-                expert as u32,
+                fixture_dim(expert),
                 &gate_desc(expert),
                 &down_desc(expert),
             )
@@ -248,7 +252,7 @@ fn verify_canonical_batch(
         batch.upload_batch(stream, &duplicate),
     )?;
     let invalid_desc = HostQuantMatrix {
-        rows: gate_rows as u32 + 1,
+        rows: fixture_dim(gate_rows) + 1,
         ..gate_desc(0)
     };
     expect_client_invalid_argument(
@@ -326,7 +330,7 @@ fn native_descriptor<'a>(
     cache_key: u64,
     data: &'a [u8],
 ) -> Result<HostQuantMatrix<'a>, String> {
-    HostQuantMatrix::native(kind, rows as u32, cols as u32, cache_key, data)
+    HostQuantMatrix::native(kind, fixture_dim(rows), fixture_dim(cols), cache_key, data)
         .map_err(|error| format!("native descriptor failed: {error}"))
 }
 
@@ -356,10 +360,10 @@ fn verify_native_batch(
     let gate1 = golden_native_quant::fixture(kind, 2 * intermediate, hidden, seed + 2)?;
     let down1 = golden_native_quant::fixture(kind, hidden, intermediate, seed + 3)?;
     let single = ctx
-        .create_expert_pool(geometry.max_slots as u32, layout)
+        .create_expert_pool(fixture_dim(geometry.max_slots), layout)
         .map_err(|error| format!("{} single pool create failed: {error}", kind_label(kind)))?;
     let batch = ctx
-        .create_expert_pool(geometry.max_slots as u32, layout)
+        .create_expert_pool(fixture_dim(geometry.max_slots), layout)
         .map_err(|error| format!("{} batch pool create failed: {error}", kind_label(kind)))?;
     let gate_rows = 2 * intermediate;
     let down_rows = hidden;

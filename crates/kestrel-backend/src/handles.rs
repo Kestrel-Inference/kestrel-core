@@ -108,7 +108,7 @@ pub struct HostBuffer {
     inner: Arc<ContextInner>,
     raw: *mut KestrelHostBuffer,
     ptr: *mut u8,
-    len: u64,
+    len: usize,
 }
 
 impl HostBuffer {
@@ -116,7 +116,7 @@ impl HostBuffer {
         inner: Arc<ContextInner>,
         raw: *mut KestrelHostBuffer,
         ptr: *mut u8,
-        len: u64,
+        len: usize,
     ) -> Self {
         Self {
             inner,
@@ -127,7 +127,7 @@ impl HostBuffer {
     }
 
     pub fn len(&self) -> u64 {
-        self.len
+        self.len as u64
     }
 
     pub fn is_empty(&self) -> bool {
@@ -137,12 +137,12 @@ impl HostBuffer {
     pub fn as_slice(&self) -> &[u8] {
         // SAFETY: alloc_pinned_host validated ptr is non-null and len fits isize::MAX; the
         // memory stays valid until this HostBuffer is dropped and &self keeps it alive.
-        unsafe { std::slice::from_raw_parts(self.ptr, self.len as usize) }
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
     }
 
     pub fn as_mut_slice(&mut self) -> &mut [u8] {
         // SAFETY: same allocation guarantees as as_slice; &mut self guarantees exclusive access.
-        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len as usize) }
+        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
     }
 }
 

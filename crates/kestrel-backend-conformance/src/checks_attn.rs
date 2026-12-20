@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::harness::fixture_dim;
 use kestrel_backend::{Buffer, Context, KvCacheWriteArgs, PagedAttentionArgs, Plugin, Stream};
 use kestrel_backend_abi::{KESTREL_DTYPE_INT32, KESTREL_DTYPE_UINT32};
 
@@ -156,10 +157,10 @@ fn run_attention_call(call: &AttentionCall<'_>) -> Result<Vec<f32>, String> {
             query_lens: query_lens_view,
             softmax_scale: softmax_scale(),
             sliding_window: call.sliding_window,
-            num_q_heads: NUM_Q_HEADS as u32,
-            num_kv_heads: NUM_KV_HEADS as u32,
-            head_dim: HEAD_DIM as u32,
-            block_size: BLOCK_SIZE as u32,
+            num_q_heads: fixture_dim(NUM_Q_HEADS),
+            num_kv_heads: fixture_dim(NUM_KV_HEADS),
+            head_dim: fixture_dim(HEAD_DIM),
+            block_size: fixture_dim(BLOCK_SIZE),
             causal: true,
         };
         let result = if call.decode {

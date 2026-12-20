@@ -57,6 +57,22 @@ pub enum StageForwardOutput {
     Logits(ForwardOutput),
 }
 
+pub struct StageSettings {
+    pub compute_dtype: u32,
+    pub max_context: usize,
+    pub block_size: usize,
+    pub num_kv_blocks: usize,
+    pub start_layer: usize,
+    pub end_layer: usize,
+    pub has_embed: bool,
+    pub has_head: bool,
+}
+
+pub enum WeightSource<'a> {
+    Resident(&'a WeightReader),
+    Streamed(std::sync::Arc<WeightReader>),
+}
+
 pub struct DenseModel {
     config: DenseConfig,
     compute_dtype: u32,
@@ -72,7 +88,10 @@ pub struct DenseModel {
 }
 
 impl DenseModel {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     pub fn load(
         ctx: &Context,
         stream: &Stream,
@@ -100,7 +119,10 @@ impl DenseModel {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     pub fn load_stage(
         ctx: &Context,
         stream: &Stream,
@@ -115,6 +137,41 @@ impl DenseModel {
         has_embed: bool,
         has_head: bool,
     ) -> Result<Self, ModelError> {
+        Self::load_partition(
+            ctx,
+            stream,
+            config,
+            WeightSource::Resident(reader),
+            StageSettings {
+                compute_dtype,
+                max_context,
+                block_size,
+                num_kv_blocks,
+                start_layer,
+                end_layer,
+                has_embed,
+                has_head,
+            },
+        )
+    }
+
+    pub fn load_partition(
+        ctx: &Context,
+        stream: &Stream,
+        config: DenseConfig,
+        source: WeightSource<'_>,
+        settings: StageSettings,
+    ) -> Result<Self, ModelError> {
+        let StageSettings {
+            compute_dtype,
+            max_context,
+            block_size,
+            num_kv_blocks,
+            start_layer,
+            end_layer,
+            has_embed,
+            has_head,
+        } = settings;
         config.validate()?;
         validate_stage_layout(&config, start_layer, end_layer, has_embed, has_head)?;
         let elem_size = compute_elem_size(compute_dtype)?;
@@ -133,16 +190,12 @@ impl DenseModel {
                 "num_kv_blocks must be positive, got 0".to_string(),
             ));
         }
-        let weights = Loader::new(ctx, stream, reader, compute_dtype, elem_size).load_weights(
-            &config,
-            max_context,
-            block_size,
-            num_kv_blocks,
-            start_layer,
-            end_layer,
-            has_embed,
-            has_head,
-        )?;
+        let reader = match &source {
+            WeightSource::Resident(reader) => *reader,
+            WeightSource::Streamed(reader) => reader.as_ref(),
+        };
+        let weights = Loader::new(ctx, stream, reader, compute_dtype, elem_size)
+            .load_weights(&config, &settings, &source)?;
         Ok(Self {
             config,
             compute_dtype,
@@ -164,6 +217,10 @@ impl DenseModel {
 
     pub fn compute_dtype(&self) -> u32 {
         self.compute_dtype
+    }
+
+    pub fn streams_layers(&self) -> bool {
+        self.weights.streamed.is_some()
     }
 
     pub fn num_layers(&self) -> usize {
@@ -372,240 +429,243 @@ impl DenseModel {
             }
         }
 
-        for layer in &self.weights.layers {
-            device::rms_norm(
-                ctx,
-                stream,
-                dtype,
-                &device::RmsNormOp {
-                    input: &residual,
-                    weight: &layer.input_norm,
-                    out: &norm_out,
-                    rows: token_count_u64,
-                    hidden: hidden_dim,
-                    eps: config.rms_norm_eps,
-                },
-            )?;
-            device::gemm(
-                ctx,
-                stream,
-                dtype,
-                &device::LinearOp {
-                    input: &norm_out,
-                    weight: &layer.q_proj,
-                    bias: layer.q_bias.as_ref(),
-                    out: &q_buf,
-                    rows: token_count_u64,
-                    input_width: hidden_dim,
-                    output_width: q_width,
-                },
-            )?;
-            device::gemm(
-                ctx,
-                stream,
-                dtype,
-                &device::LinearOp {
-                    input: &norm_out,
-                    weight: &layer.k_proj,
-                    bias: layer.k_bias.as_ref(),
-                    out: &k_buf,
-                    rows: token_count_u64,
-                    input_width: hidden_dim,
-                    output_width: kv_width,
-                },
-            )?;
-            device::gemm(
-                ctx,
-                stream,
-                dtype,
-                &device::LinearOp {
-                    input: &norm_out,
-                    weight: &layer.v_proj,
-                    bias: layer.v_bias.as_ref(),
-                    out: &v_buf,
-                    rows: token_count_u64,
-                    input_width: hidden_dim,
-                    output_width: kv_width,
-                },
-            )?;
-            if let Some(qk_norm) = &layer.qk_norm {
-                let q_rows = device::checked_mul(token_count_u64, num_q_heads, "q norm row count")?;
+        for state in &self.weights.layers {
+            state.run(ctx, stream, self.weights.streamed.as_ref(), |layer| {
                 device::rms_norm(
                     ctx,
                     stream,
                     dtype,
                     &device::RmsNormOp {
-                        input: &q_buf,
-                        weight: &qk_norm.q,
+                        input: &residual,
+                        weight: &layer.input_norm,
+                        out: &norm_out,
+                        rows: token_count_u64,
+                        hidden: hidden_dim,
+                        eps: config.rms_norm_eps,
+                    },
+                )?;
+                device::gemm(
+                    ctx,
+                    stream,
+                    dtype,
+                    &device::LinearOp {
+                        input: &norm_out,
+                        weight: &layer.q_proj,
+                        bias: layer.q_bias.as_ref(),
                         out: &q_buf,
-                        rows: q_rows,
-                        hidden: head_dim,
-                        eps: config.rms_norm_eps,
+                        rows: token_count_u64,
+                        input_width: hidden_dim,
+                        output_width: q_width,
                     },
                 )?;
-                let k_rows =
-                    device::checked_mul(token_count_u64, num_kv_heads, "k norm row count")?;
+                device::gemm(
+                    ctx,
+                    stream,
+                    dtype,
+                    &device::LinearOp {
+                        input: &norm_out,
+                        weight: &layer.k_proj,
+                        bias: layer.k_bias.as_ref(),
+                        out: &k_buf,
+                        rows: token_count_u64,
+                        input_width: hidden_dim,
+                        output_width: kv_width,
+                    },
+                )?;
+                device::gemm(
+                    ctx,
+                    stream,
+                    dtype,
+                    &device::LinearOp {
+                        input: &norm_out,
+                        weight: &layer.v_proj,
+                        bias: layer.v_bias.as_ref(),
+                        out: &v_buf,
+                        rows: token_count_u64,
+                        input_width: hidden_dim,
+                        output_width: kv_width,
+                    },
+                )?;
+                if let Some(qk_norm) = &layer.qk_norm {
+                    let q_rows =
+                        device::checked_mul(token_count_u64, num_q_heads, "q norm row count")?;
+                    device::rms_norm(
+                        ctx,
+                        stream,
+                        dtype,
+                        &device::RmsNormOp {
+                            input: &q_buf,
+                            weight: &qk_norm.q,
+                            out: &q_buf,
+                            rows: q_rows,
+                            hidden: head_dim,
+                            eps: config.rms_norm_eps,
+                        },
+                    )?;
+                    let k_rows =
+                        device::checked_mul(token_count_u64, num_kv_heads, "k norm row count")?;
+                    device::rms_norm(
+                        ctx,
+                        stream,
+                        dtype,
+                        &device::RmsNormOp {
+                            input: &k_buf,
+                            weight: &qk_norm.k,
+                            out: &k_buf,
+                            rows: k_rows,
+                            hidden: head_dim,
+                            eps: config.rms_norm_eps,
+                        },
+                    )?;
+                }
+                device::rope(
+                    ctx,
+                    stream,
+                    dtype,
+                    &device::RopeOp {
+                        q: &q_buf,
+                        k: &k_buf,
+                        positions: &positions,
+                        cos_sin_cache: &self.weights.cos_sin_cache,
+                        num_tokens: token_count_u64,
+                        num_q_heads,
+                        num_kv_heads,
+                        head_dim,
+                        max_context,
+                        rotary_dim,
+                    },
+                )?;
+                device::kv_cache_write(
+                    ctx,
+                    stream,
+                    dtype,
+                    &device::KvWriteOp {
+                        k_cache: &state.k_cache,
+                        v_cache: &state.v_cache,
+                        k: &k_buf,
+                        v: &v_buf,
+                        slot_mapping: &slot_mapping,
+                        num_tokens: token_count_u64,
+                        num_kv_blocks,
+                        block_size,
+                        num_kv_heads,
+                        head_dim,
+                    },
+                )?;
+                device::paged_attention(
+                    ctx,
+                    stream,
+                    dtype,
+                    &device::AttentionOp {
+                        q: &q_buf,
+                        k_cache: &state.k_cache,
+                        v_cache: &state.v_cache,
+                        out: &attn_out,
+                        block_table: &block_table,
+                        seq_lens: &seq_lens,
+                        query_lens: query_lens.as_ref(),
+                        num_tokens: token_count_u64,
+                        num_seqs,
+                        max_blocks_per_seq,
+                        num_kv_blocks,
+                        block_size,
+                        num_q_heads,
+                        num_kv_heads,
+                        head_dim,
+                        softmax_scale,
+                    },
+                )?;
+                device::gemm(
+                    ctx,
+                    stream,
+                    dtype,
+                    &device::LinearOp {
+                        input: &attn_out,
+                        weight: &layer.o_proj,
+                        bias: layer.o_bias.as_ref(),
+                        out: &attn_proj,
+                        rows: token_count_u64,
+                        input_width: q_width,
+                        output_width: hidden_dim,
+                    },
+                )?;
+                device::add(
+                    ctx,
+                    stream,
+                    dtype,
+                    &device::AddOp {
+                        a: &residual,
+                        b: &attn_proj,
+                        out: &residual_plus_attn,
+                        rows: token_count_u64,
+                        cols: hidden_dim,
+                    },
+                )?;
                 device::rms_norm(
                     ctx,
                     stream,
                     dtype,
                     &device::RmsNormOp {
-                        input: &k_buf,
-                        weight: &qk_norm.k,
-                        out: &k_buf,
-                        rows: k_rows,
-                        hidden: head_dim,
+                        input: &residual_plus_attn,
+                        weight: &layer.post_attention_norm,
+                        out: &norm_out,
+                        rows: token_count_u64,
+                        hidden: hidden_dim,
                         eps: config.rms_norm_eps,
                     },
                 )?;
-            }
-            device::rope(
-                ctx,
-                stream,
-                dtype,
-                &device::RopeOp {
-                    q: &q_buf,
-                    k: &k_buf,
-                    positions: &positions,
-                    cos_sin_cache: &self.weights.cos_sin_cache,
-                    num_tokens: token_count_u64,
-                    num_q_heads,
-                    num_kv_heads,
-                    head_dim,
-                    max_context,
-                    rotary_dim,
-                },
-            )?;
-            device::kv_cache_write(
-                ctx,
-                stream,
-                dtype,
-                &device::KvWriteOp {
-                    k_cache: &layer.k_cache,
-                    v_cache: &layer.v_cache,
-                    k: &k_buf,
-                    v: &v_buf,
-                    slot_mapping: &slot_mapping,
-                    num_tokens: token_count_u64,
-                    num_kv_blocks,
-                    block_size,
-                    num_kv_heads,
-                    head_dim,
-                },
-            )?;
-            device::paged_attention(
-                ctx,
-                stream,
-                dtype,
-                &device::AttentionOp {
-                    q: &q_buf,
-                    k_cache: &layer.k_cache,
-                    v_cache: &layer.v_cache,
-                    out: &attn_out,
-                    block_table: &block_table,
-                    seq_lens: &seq_lens,
-                    query_lens: query_lens.as_ref(),
-                    num_tokens: token_count_u64,
-                    num_seqs,
-                    max_blocks_per_seq,
-                    num_kv_blocks,
-                    block_size,
-                    num_q_heads,
-                    num_kv_heads,
-                    head_dim,
-                    softmax_scale,
-                },
-            )?;
-            device::gemm(
-                ctx,
-                stream,
-                dtype,
-                &device::LinearOp {
-                    input: &attn_out,
-                    weight: &layer.o_proj,
-                    bias: layer.o_bias.as_ref(),
-                    out: &attn_proj,
-                    rows: token_count_u64,
-                    input_width: q_width,
-                    output_width: hidden_dim,
-                },
-            )?;
-            device::add(
-                ctx,
-                stream,
-                dtype,
-                &device::AddOp {
-                    a: &residual,
-                    b: &attn_proj,
-                    out: &residual_plus_attn,
-                    rows: token_count_u64,
-                    cols: hidden_dim,
-                },
-            )?;
-            device::rms_norm(
-                ctx,
-                stream,
-                dtype,
-                &device::RmsNormOp {
-                    input: &residual_plus_attn,
-                    weight: &layer.post_attention_norm,
-                    out: &norm_out,
-                    rows: token_count_u64,
-                    hidden: hidden_dim,
-                    eps: config.rms_norm_eps,
-                },
-            )?;
-            device::gemm(
-                ctx,
-                stream,
-                dtype,
-                &device::LinearOp {
-                    input: &norm_out,
-                    weight: &layer.gate_up_proj,
-                    bias: layer.gate_up_bias.as_ref(),
-                    out: &gate_up_buf,
-                    rows: token_count_u64,
-                    input_width: hidden_dim,
-                    output_width: gate_up_width,
-                },
-            )?;
-            device::silu_and_mul(
-                ctx,
-                stream,
-                dtype,
-                &device::SiluMulOp {
-                    input: &gate_up_buf,
-                    out: &mlp_mid,
-                    rows: token_count_u64,
-                    width: intermediate,
-                },
-            )?;
-            device::gemm(
-                ctx,
-                stream,
-                dtype,
-                &device::LinearOp {
-                    input: &mlp_mid,
-                    weight: &layer.down_proj,
-                    bias: layer.down_bias.as_ref(),
-                    out: &mlp_out,
-                    rows: token_count_u64,
-                    input_width: intermediate,
-                    output_width: hidden_dim,
-                },
-            )?;
-            device::add(
-                ctx,
-                stream,
-                dtype,
-                &device::AddOp {
-                    a: &residual_plus_attn,
-                    b: &mlp_out,
-                    out: &residual,
-                    rows: token_count_u64,
-                    cols: hidden_dim,
-                },
-            )?;
+                device::gemm(
+                    ctx,
+                    stream,
+                    dtype,
+                    &device::LinearOp {
+                        input: &norm_out,
+                        weight: &layer.gate_up_proj,
+                        bias: layer.gate_up_bias.as_ref(),
+                        out: &gate_up_buf,
+                        rows: token_count_u64,
+                        input_width: hidden_dim,
+                        output_width: gate_up_width,
+                    },
+                )?;
+                device::silu_and_mul(
+                    ctx,
+                    stream,
+                    dtype,
+                    &device::SiluMulOp {
+                        input: &gate_up_buf,
+                        out: &mlp_mid,
+                        rows: token_count_u64,
+                        width: intermediate,
+                    },
+                )?;
+                device::gemm(
+                    ctx,
+                    stream,
+                    dtype,
+                    &device::LinearOp {
+                        input: &mlp_mid,
+                        weight: &layer.down_proj,
+                        bias: layer.down_bias.as_ref(),
+                        out: &mlp_out,
+                        rows: token_count_u64,
+                        input_width: intermediate,
+                        output_width: hidden_dim,
+                    },
+                )?;
+                device::add(
+                    ctx,
+                    stream,
+                    dtype,
+                    &device::AddOp {
+                        a: &residual_plus_attn,
+                        b: &mlp_out,
+                        out: &residual,
+                        rows: token_count_u64,
+                        cols: hidden_dim,
+                    },
+                )
+            })?;
         }
 
         let Some((final_norm_out, logits_hidden, logits)) = head_workspace else {

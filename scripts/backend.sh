@@ -13,16 +13,16 @@ case "$NAME" in
   nvidia) REPO="kestrel-backend-nvidia" ;;
   *) echo "unknown backend: $NAME" >&2; exit 2 ;;
 esac
-DIR="$ROOT/backends/$NAME"
+DIR="$(dirname "$ROOT")/$REPO"
 if [[ "$CMD" == "fetch" ]]; then
-  if [[ ! -d "$DIR/.git" ]]; then
+  if [[ ! -e "$DIR/.git" ]]; then
     git clone --branch "$REF" "https://github.com/Kestrel-Inference/$REPO.git" "$DIR"
   fi
-  echo "fetched $NAME at $DIR"
+  echo "$NAME at $DIR ($(git -C "$DIR" rev-parse --short HEAD))"
 elif [[ "$CMD" == "build" ]]; then
   [[ -d "$DIR" ]] || { echo "fetch $NAME first" >&2; exit 1; }
   if [[ "$NAME" == "nvidia" ]]; then
-    KESTREL_NVIDIA_ARCH="${KESTREL_NVIDIA_ARCH:-sm_86}" bash "$DIR/build.sh"
+    bash "$DIR/build.sh"
   else
     cargo build --manifest-path "$DIR/Cargo.toml" --release
   fi

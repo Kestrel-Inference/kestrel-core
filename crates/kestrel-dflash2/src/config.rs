@@ -303,7 +303,7 @@ fn validate_supported_features(raw: &RawConfig) -> Result<(), DraftError> {
         ));
     }
     if let Some(factor) = raw.partial_rotary_factor
-        && factor != 1.0
+        && factor.to_bits() != 1.0_f64.to_bits()
     {
         return Err(DraftError::Unsupported(format!(
             "partial_rotary_factor={factor} is not supported"
@@ -393,14 +393,14 @@ fn validate_rope_scaling(
         ));
     }
     if let Some(factor) = scaling.partial_rotary_factor
-        && factor != 1.0
+        && factor.to_bits() != 1.0_f64.to_bits()
     {
         return Err(DraftError::Unsupported(format!(
             "rope partial_rotary_factor={factor} is not supported"
         )));
     }
     if let (Some(scaling_theta), Some(theta)) = (scaling.rope_theta, rope_theta)
-        && scaling_theta != theta
+        && scaling_theta.to_bits() != theta.to_bits()
     {
         return Err(DraftError::Config(format!(
             "rope_theta mismatch: top-level {theta} vs rope scaling {scaling_theta}"

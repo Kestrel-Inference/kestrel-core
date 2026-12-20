@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::harness::fixture_dim;
 use kestrel_backend::{Buffer, Context, Plugin, Stream};
 use kestrel_backend_abi::{KESTREL_DTYPE_F32, KESTREL_DTYPE_INT32, KESTREL_DTYPE_UINT32};
 use kestrel_model_qwen4_ext::{QsaAttentionArgs, QsaIndexerArgs, Qwen4QsaOps};
@@ -87,7 +88,10 @@ struct IndexerResult {
     tail_pos: Vec<u32>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep operation parameters in backend contract order"
+)]
 fn run_indexer_call(
     ops: &Qwen4QsaOps,
     ctx: &Context,
@@ -164,12 +168,12 @@ fn run_indexer_call(
                 )?,
                 selected_out: dense_view(&selected_buffer, KESTREL_DTYPE_INT32, &[tokens, width])?,
                 eps: EPS,
-                rotary_dim: geometry.rotary_dim as u32,
-                num_heads: geometry.num_heads as u32,
-                kv_heads: geometry.kv_heads as u32,
-                head_dim: geometry.head_dim as u32,
-                compress_ratio: geometry.compress_ratio as u32,
-                budget: geometry.budget as u32,
+                rotary_dim: fixture_dim(geometry.rotary_dim),
+                num_heads: fixture_dim(geometry.num_heads),
+                kv_heads: fixture_dim(geometry.kv_heads),
+                head_dim: fixture_dim(geometry.head_dim),
+                compress_ratio: fixture_dim(geometry.compress_ratio),
+                budget: fixture_dim(geometry.budget),
                 interleaved: false,
             },
         )
@@ -348,7 +352,7 @@ fn verify_indexer_state_and_rope(
         &one_shot_state,
         &one_shot,
     )?;
-    let mut chunked_selected = result1.selected.clone();
+    let mut chunked_selected = result1.selected;
     chunked_selected.extend_from_slice(&result2.selected);
     if result_one_shot.selected != chunked_selected {
         return Err(format!(
@@ -569,10 +573,10 @@ fn verify_attention(
                     &[tokens as u64, selected_width as u64],
                 )?,
                 softmax_scale: scale,
-                num_q_heads: geometry.q_heads as u32,
-                num_kv_heads: geometry.kv_heads as u32,
-                head_dim: geometry.head_dim as u32,
-                block_size: geometry.block_size as u32,
+                num_q_heads: fixture_dim(geometry.q_heads),
+                num_kv_heads: fixture_dim(geometry.kv_heads),
+                head_dim: fixture_dim(geometry.head_dim),
+                block_size: fixture_dim(geometry.block_size),
             },
         )
         .map_err(|error| format!("qsa_attention failed: {error}"))?;

@@ -258,7 +258,7 @@ fn load_plugin(
     }
 
     let mut open_info = info;
-    open_info.struct_size = size_of::<KestrelPluginInfo>() as u32;
+    open_info.struct_size = kestrel_backend_abi::abi_size::<KestrelPluginInfo>();
     let mut plugin_ptr: *mut KestrelPlugin = null_mut();
     let mut api_ptr: *const KestrelBackendApi = std::ptr::null();
     // SAFETY: open is the plugin's v1 entry point; outputs are valid local pointers.
@@ -369,7 +369,7 @@ fn copy_vtable(api_ptr: *const KestrelBackendApi) -> Result<KestrelBackendApi, B
 }
 
 fn decode_plugin_info(info: &KestrelPluginInfo) -> Result<PluginMetadata, BackendError> {
-    let base_size = size_of::<KestrelPluginInfo>() as u32;
+    let base_size = kestrel_backend_abi::abi_size::<KestrelPluginInfo>();
     if info.struct_size < base_size {
         return Err(BackendError::abi(format!(
             "KestrelPluginInfo struct_size {} is smaller than {base_size}",
@@ -429,7 +429,7 @@ fn compare_manifest_with_plugin(
 }
 
 fn decode_device_caps(raw: &KestrelDeviceCaps) -> Result<DeviceCaps, BackendError> {
-    let base_size = size_of::<KestrelDeviceCaps>() as u32;
+    let base_size = kestrel_backend_abi::abi_size::<KestrelDeviceCaps>();
     if raw.struct_size < base_size {
         return Err(BackendError::abi(format!(
             "KestrelDeviceCaps struct_size {} is smaller than {base_size}",

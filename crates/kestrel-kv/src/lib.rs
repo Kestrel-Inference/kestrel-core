@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Kestrel v1.0 — Unified Paged KV Cache, Compressed RadixCache & Hybrid Prefix State Pool.
+#![forbid(unsafe_code)]
 
 pub mod block_pool;
 mod block_pool_state;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::harness::fixture_dim;
 use kestrel_backend::{Context, Plugin, Stream};
 use kestrel_backend_abi::{KESTREL_DTYPE_F32, KESTREL_DTYPE_INT32, KESTREL_DTYPE_UINT8};
 use kestrel_vision_ext::{
@@ -59,10 +60,10 @@ fn verify_normalize_patchify(
                 dst: dense_view(&dst, dtype, &[num_patches as u64, patch_dim as u64])?,
                 mean,
                 std,
-                num_patches: num_patches as u32,
-                patch_size: patch_size as u32,
-                temporal_patch_size: temporal as u32,
-                patch_dim: patch_dim as u32,
+                num_patches: fixture_dim(num_patches),
+                patch_size: fixture_dim(patch_size),
+                temporal_patch_size: fixture_dim(temporal),
+                patch_dim: fixture_dim(patch_dim),
                 flags,
             },
         )
@@ -110,8 +111,8 @@ fn verify_layernorm(
                     None
                 },
                 out: dense_view(&out, dtype, &[rows as u64, cols as u64])?,
-                rows: rows as u32,
-                cols: cols as u32,
+                rows: fixture_dim(rows),
+                cols: fixture_dim(cols),
                 eps,
             },
         )
@@ -145,8 +146,8 @@ fn verify_layernorm(
             weight: dense_view(&weight, dtype, &[cols as u64])?,
             bias: Some(dense_view(&bias, dtype, &[cols as u64])?),
             out: dense_view(&inplace, dtype, &[rows as u64, cols as u64])?,
-            rows: rows as u32,
-            cols: cols as u32,
+            rows: fixture_dim(rows),
+            cols: fixture_dim(cols),
             eps,
         },
     )
@@ -176,7 +177,7 @@ fn verify_gelu(ops: &VisionOps, ctx: &Context, stream: &Stream, dtype: u32) -> R
             &GeluArgs {
                 input: dense_view(&input, dtype, &[values.len() as u64])?,
                 out: dense_view(&out, dtype, &[values.len() as u64])?,
-                count: values.len() as u32,
+                count: fixture_dim(values.len()),
                 flags,
             },
         )
@@ -226,10 +227,10 @@ fn verify_rope_2d(
                 k: dense_view(&k, dtype, &[tokens as u64, (k_heads * head_dim) as u64])?,
                 cos: dense_view(&cos, KESTREL_DTYPE_F32, &[tokens as u64, half as u64])?,
                 sin: dense_view(&sin, KESTREL_DTYPE_F32, &[tokens as u64, half as u64])?,
-                tokens: tokens as u32,
-                num_q_heads: q_heads as u32,
-                num_kv_heads: k_heads as u32,
-                head_dim: head_dim as u32,
+                tokens: fixture_dim(tokens),
+                num_q_heads: fixture_dim(q_heads),
+                num_kv_heads: fixture_dim(k_heads),
+                head_dim: fixture_dim(head_dim),
                 flags: if neox { 1 } else { 0 },
             },
         )
@@ -298,10 +299,10 @@ fn verify_varlen_sdpa(
                 out: dense_view(&out, dtype, &[total as u64, (nq * head_dim) as u64])?,
                 cu_seqlens: dense_view(&cu_buffer, KESTREL_DTYPE_INT32, &[cu.len() as u64])?,
                 softmax_scale: scale,
-                num_seqs: (cu.len() - 1) as u32,
-                num_q_heads: nq as u32,
-                num_kv_heads: nkv as u32,
-                head_dim: head_dim as u32,
+                num_seqs: fixture_dim(cu.len() - 1),
+                num_q_heads: fixture_dim(nq),
+                num_kv_heads: fixture_dim(nkv),
+                head_dim: fixture_dim(head_dim),
                 flags: if causal { 1 } else { 0 },
             },
         )
@@ -353,9 +354,9 @@ fn verify_spatial_merge(
                 grid_hw: dense_view(&grid, KESTREL_DTYPE_INT32, &[2, 2])?,
                 cu_seqlens: dense_view(&cu_buffer, KESTREL_DTYPE_INT32, &[3])?,
                 num_images: 2,
-                num_patches: num_patches as u32,
-                hidden_size: hidden as u32,
-                merge_size: merge as u32,
+                num_patches: fixture_dim(num_patches),
+                hidden_size: fixture_dim(hidden),
+                merge_size: fixture_dim(merge),
                 flags,
             },
         )
@@ -455,9 +456,9 @@ fn verify_scatter_embed(
                 src: dense_view(&src, dtype, &[count as u64, hidden as u64])?,
                 positions: dense_view(&pos, KESTREL_DTYPE_INT32, &[count as u64])?,
                 dst: dense_view(&dst, dtype, &[tokens as u64, hidden as u64])?,
-                count: count as u32,
-                tokens: tokens as u32,
-                hidden_size: hidden as u32,
+                count: fixture_dim(count),
+                tokens: fixture_dim(tokens),
+                hidden_size: fixture_dim(hidden),
                 flags,
             },
         )

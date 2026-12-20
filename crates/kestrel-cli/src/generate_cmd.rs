@@ -382,10 +382,12 @@ fn load_engine(args: &GenerateArgs, config: EngineConfig) -> Result<LoadedEngine
     if let Some(package) = args.model_package.as_deref() {
         let backend = match selection {
             StageSelection::Single(backend) => backend,
-            StageSelection::Stages(stage_backends) if stage_backends.len() == 1 => {
-                stage_backends.into_iter().next().expect("single backend")
+            StageSelection::Stages(stage_backends) => {
+                let [backend] = stage_backends.try_into().map_err(|_: Vec<_>| {
+                    anyhow::anyhow!("model packages support exactly one backend stage")
+                })?;
+                backend
             }
-            StageSelection::Stages(_) => bail!("model packages support exactly one backend stage"),
         };
         return Ok(LoadedEngine::load_package(
             package,

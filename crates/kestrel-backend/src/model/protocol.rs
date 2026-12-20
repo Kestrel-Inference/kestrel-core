@@ -260,7 +260,7 @@ impl ModelProtocol for PackageProtocol {
         let raw_media: Vec<KestrelModelMediaInfo> = media
             .iter()
             .map(|info| KestrelModelMediaInfo {
-                struct_size: size_of::<KestrelModelMediaInfo>() as u32,
+                struct_size: kestrel_backend_abi::abi_size::<KestrelModelMediaInfo>(),
                 flags: 0,
                 media_index: info.media_index,
                 kind: info.kind,

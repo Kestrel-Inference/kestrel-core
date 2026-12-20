@@ -20,7 +20,8 @@ pub(crate) struct ModelWeights {
     pub(crate) lm_head: Option<Arc<PreparedWeight>>,
     pub(crate) final_norm: Option<Buffer>,
     pub(crate) lm_head_bias: Option<Buffer>,
-    pub(crate) layers: Vec<LayerWeights>,
+    pub(crate) layers: Vec<LayerState>,
+    pub(crate) streamed: Option<StreamedLayers>,
 }
 
 pub(crate) struct QkNormWeights {
@@ -44,8 +45,47 @@ pub(crate) struct LayerWeights {
     pub(crate) gate_up_bias: Option<Buffer>,
     pub(crate) down_proj: PreparedWeight,
     pub(crate) down_bias: Option<Buffer>,
+}
+
+pub(crate) struct StreamedLayers {
+    reader: Arc<WeightReader>,
+    compute_dtype: u32,
+    elem_size: u64,
+    shape: ModelShape,
+}
+
+pub(crate) struct LayerState {
+    index: usize,
+    resident: Option<LayerWeights>,
     pub(crate) k_cache: Buffer,
     pub(crate) v_cache: Buffer,
+}
+
+impl LayerState {
+    pub(crate) fn run(
+        &self,
+        ctx: &Context,
+        stream: &Stream,
+        source: Option<&StreamedLayers>,
+        apply: impl FnOnce(&LayerWeights) -> Result<(), ModelError>,
+    ) -> Result<(), ModelError> {
+        if let Some(weights) = &self.resident {
+            return apply(weights);
+        }
+        let source =
+            source.ok_or_else(|| ModelError::Backend("missing streamed layer source".into()))?;
+        let loader = Loader::new(
+            ctx,
+            stream,
+            &source.reader,
+            source.compute_dtype,
+            source.elem_size,
+        );
+        let weights = loader.load_layer(&source.shape, self.index)?;
+        let result = apply(&weights);
+        let finished = stream.sync().map_err(backend_error);
+        result.and(finished)
+    }
 }
 
 struct ModelShape {
@@ -114,18 +154,22 @@ impl<'a> Loader<'a> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn load_weights(
         &self,
         config: &DenseConfig,
-        max_context: usize,
-        block_size: usize,
-        num_kv_blocks: usize,
-        start_layer: usize,
-        end_layer: usize,
-        has_embed: bool,
-        has_head: bool,
+        settings: &crate::StageSettings,
+        source: &crate::WeightSource<'_>,
     ) -> Result<ModelWeights, ModelError> {
+        let crate::StageSettings {
+            max_context,
+            block_size,
+            num_kv_blocks,
+            start_layer,
+            end_layer,
+            has_embed,
+            has_head,
+            ..
+        } = *settings;
         let shape = ModelShape::new(config, self.elem_size, block_size, num_kv_blocks)?;
         let cos_sin_cache = self.rotary_cache(config, max_context)?;
         let embed_shape = [shape.vocab, shape.hidden];
@@ -158,7 +202,22 @@ impl<'a> Loader<'a> {
         };
         let mut layers = Vec::with_capacity(end_layer - start_layer);
         for layer_index in start_layer..end_layer {
-            layers.push(self.load_layer(&shape, layer_index)?);
+            let resident = match source {
+                crate::WeightSource::Resident(_) => Some(self.load_layer(&shape, layer_index)?),
+                crate::WeightSource::Streamed(_) => None,
+            };
+            layers.push(LayerState {
+                resident,
+                index: layer_index,
+                k_cache: self
+                    .ctx
+                    .alloc_buffer(shape.kv_cache_bytes)
+                    .map_err(backend_error)?,
+                v_cache: self
+                    .ctx
+                    .alloc_buffer(shape.kv_cache_bytes)
+                    .map_err(backend_error)?,
+            });
         }
         self.stream.sync().map_err(backend_error)?;
         Ok(ModelWeights {
@@ -168,6 +227,15 @@ impl<'a> Loader<'a> {
             final_norm,
             lm_head_bias,
             layers,
+            streamed: match source {
+                crate::WeightSource::Resident(_) => None,
+                crate::WeightSource::Streamed(reader) => Some(StreamedLayers {
+                    reader: Arc::clone(reader),
+                    shape,
+                    compute_dtype: self.compute_dtype,
+                    elem_size: self.elem_size,
+                }),
+            },
         })
     }
 
@@ -226,14 +294,6 @@ impl<'a> Loader<'a> {
         )?;
         let down_bias =
             self.load_optional_buffer(&format!("{prefix}.mlp.down_proj.bias"), &[shape.hidden])?;
-        let k_cache = self
-            .ctx
-            .alloc_buffer(shape.kv_cache_bytes)
-            .map_err(backend_error)?;
-        let v_cache = self
-            .ctx
-            .alloc_buffer(shape.kv_cache_bytes)
-            .map_err(backend_error)?;
         Ok(LayerWeights {
             input_norm,
             post_attention_norm,
@@ -250,8 +310,6 @@ impl<'a> Loader<'a> {
             gate_up_bias,
             down_proj,
             down_bias,
-            k_cache,
-            v_cache,
         })
     }
 

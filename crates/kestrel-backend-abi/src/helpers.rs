@@ -2,9 +2,17 @@ use crate::consts::*;
 use crate::types::*;
 use crate::vtable::KestrelBackendApi;
 
+/// Byte size carried in the v1 ABI header. Oversized layouts fail at compile time.
+pub const fn abi_size<T>() -> u32 {
+    const {
+        assert!(size_of::<T>() <= u32::MAX as usize);
+        size_of::<T>() as u32
+    }
+}
+
 pub const fn empty_quant_schema() -> KestrelQuantSchema {
     KestrelQuantSchema {
-        struct_size: core::mem::size_of::<KestrelQuantSchema>() as u32,
+        struct_size: crate::abi_size::<KestrelQuantSchema>(),
         kind: KESTREL_QUANT_NONE,
         storage_dtype: KESTREL_DTYPE_UNKNOWN,
         scale_dtype: KESTREL_DTYPE_UNKNOWN,
@@ -17,7 +25,7 @@ pub const fn empty_quant_schema() -> KestrelQuantSchema {
 
 pub const fn quant_schema_plain(storage_dtype: u32) -> KestrelQuantSchema {
     KestrelQuantSchema {
-        struct_size: core::mem::size_of::<KestrelQuantSchema>() as u32,
+        struct_size: crate::abi_size::<KestrelQuantSchema>(),
         kind: KESTREL_QUANT_NONE,
         storage_dtype,
         scale_dtype: KESTREL_DTYPE_UNKNOWN,
@@ -30,7 +38,7 @@ pub const fn quant_schema_plain(storage_dtype: u32) -> KestrelQuantSchema {
 
 pub const fn empty_data_source() -> KestrelDataSource {
     KestrelDataSource {
-        struct_size: core::mem::size_of::<KestrelDataSource>() as u32,
+        struct_size: crate::abi_size::<KestrelDataSource>(),
         kind: KESTREL_SOURCE_NONE,
         host_data: core::ptr::null(),
         host_bytes: 0,
@@ -42,7 +50,7 @@ pub const fn empty_data_source() -> KestrelDataSource {
 
 pub const fn empty_tensor_view() -> KestrelTensorView {
     KestrelTensorView {
-        struct_size: core::mem::size_of::<KestrelTensorView>() as u32,
+        struct_size: crate::abi_size::<KestrelTensorView>(),
         dtype: KESTREL_DTYPE_UNKNOWN,
         quant: empty_quant_schema(),
         buffer: core::ptr::null_mut(),
@@ -56,7 +64,7 @@ pub const fn empty_tensor_view() -> KestrelTensorView {
 
 pub const fn empty_weight_view() -> KestrelWeightView {
     KestrelWeightView {
-        struct_size: core::mem::size_of::<KestrelWeightView>() as u32,
+        struct_size: crate::abi_size::<KestrelWeightView>(),
         dtype: KESTREL_DTYPE_UNKNOWN,
         quant: empty_quant_schema(),
         rank: 0,
@@ -71,7 +79,7 @@ pub const fn empty_weight_view() -> KestrelWeightView {
 
 pub const fn empty_device_caps() -> KestrelDeviceCaps {
     KestrelDeviceCaps {
-        struct_size: core::mem::size_of::<KestrelDeviceCaps>() as u32,
+        struct_size: crate::abi_size::<KestrelDeviceCaps>(),
         caps_version: KESTREL_DEVICE_CAPS_VERSION,
         vendor: [0; 32],
         device_name: [0; 128],
@@ -95,7 +103,7 @@ pub const fn empty_device_caps() -> KestrelDeviceCaps {
 
 pub const fn empty_plugin_info() -> KestrelPluginInfo {
     KestrelPluginInfo {
-        struct_size: core::mem::size_of::<KestrelPluginInfo>() as u32,
+        struct_size: crate::abi_size::<KestrelPluginInfo>(),
         abi_major: KESTREL_BACKEND_ABI_MAJOR,
         abi_minor: KESTREL_BACKEND_ABI_MINOR,
         device_count: 0,
@@ -111,7 +119,7 @@ pub const fn empty_plugin_info() -> KestrelPluginInfo {
 
 pub const fn empty_extension_info() -> KestrelExtensionInfo {
     KestrelExtensionInfo {
-        struct_size: core::mem::size_of::<KestrelExtensionInfo>() as u32,
+        struct_size: crate::abi_size::<KestrelExtensionInfo>(),
         version: 0,
         vtable: core::ptr::null(),
         vtable_size: 0,
@@ -122,7 +130,7 @@ pub const fn empty_extension_info() -> KestrelExtensionInfo {
 impl KestrelEmbeddingArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: crate::abi_size::<Self>(),
             flags: 0,
             weight: core::ptr::null_mut(),
             token_ids: empty_tensor_view(),
@@ -134,7 +142,7 @@ impl KestrelEmbeddingArgs {
 impl KestrelRmsNormArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: crate::abi_size::<Self>(),
             flags: 0,
             input: empty_tensor_view(),
             weight: empty_tensor_view(),
@@ -148,7 +156,7 @@ impl KestrelRmsNormArgs {
 impl KestrelAddArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: crate::abi_size::<Self>(),
             flags: 0,
             a: empty_tensor_view(),
             b: empty_tensor_view(),
@@ -160,7 +168,7 @@ impl KestrelAddArgs {
 impl KestrelSiluMulArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: crate::abi_size::<Self>(),
             flags: 0,
             input: empty_tensor_view(),
             out: empty_tensor_view(),
@@ -171,7 +179,7 @@ impl KestrelSiluMulArgs {
 impl KestrelRopeArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: crate::abi_size::<Self>(),
             flags: 0,
             q: empty_tensor_view(),
             k: empty_tensor_view(),
@@ -186,7 +194,7 @@ impl KestrelRopeArgs {
 impl KestrelKvWriteArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: crate::abi_size::<Self>(),
             flags: 0,
             k_cache: empty_tensor_view(),
             v_cache: empty_tensor_view(),
@@ -200,7 +208,7 @@ impl KestrelKvWriteArgs {
 impl KestrelAttentionArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: crate::abi_size::<Self>(),
             flags: 0,
             q: empty_tensor_view(),
             k_cache: empty_tensor_view(),
@@ -224,7 +232,7 @@ impl KestrelAttentionArgs {
 impl KestrelGemmArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: crate::abi_size::<Self>(),
             flags: 0,
             a: empty_tensor_view(),
             weight: core::ptr::null_mut(),
@@ -241,7 +249,7 @@ impl KestrelGemmArgs {
 impl KestrelArgmaxArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: crate::abi_size::<Self>(),
             flags: 0,
             logits: empty_tensor_view(),
             out_indices: empty_tensor_view(),
@@ -253,7 +261,7 @@ impl KestrelArgmaxArgs {
 impl KestrelSampleArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: crate::abi_size::<Self>(),
             flags: 0,
             logits: empty_tensor_view(),
             out_tokens: empty_tensor_view(),
@@ -277,7 +285,7 @@ impl KestrelExtensionInfo {
 impl KestrelMoeForwardArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: crate::abi_size::<Self>(),
             flags: 0,
             hidden: empty_tensor_view(),
             out: empty_tensor_view(),
@@ -300,7 +308,7 @@ impl KestrelMoeForwardArgs {
 impl KestrelSigmoidMulArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: crate::abi_size::<Self>(),
             flags: 0,
             value: empty_tensor_view(),
             gate: empty_tensor_view(),
@@ -312,7 +320,7 @@ impl KestrelSigmoidMulArgs {
 impl KestrelTopkArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: crate::abi_size::<Self>(),
             flags: 0,
             logits: empty_tensor_view(),
             out_indices: empty_tensor_view(),
@@ -328,7 +336,7 @@ impl KestrelTopkArgs {
 impl KestrelHostQuantMatrix {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: crate::abi_size::<Self>(),
             quant_kind: KESTREL_QUANT_NONE,
             rows: 0,
             cols: 0,
@@ -346,7 +354,7 @@ impl KestrelHostQuantMatrix {
 impl KestrelExpertUpload {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: crate::abi_size::<Self>(),
             slot: 0,
             gate_up: KestrelHostQuantMatrix::new(),
             down: KestrelHostQuantMatrix::new(),
@@ -357,7 +365,7 @@ impl KestrelExpertUpload {
 impl KestrelMoeRouteArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: crate::abi_size::<Self>(),
             flags: 0,
             hidden: empty_tensor_view(),
             router_weight: core::ptr::null_mut(),
@@ -374,7 +382,7 @@ impl KestrelMoeRouteArgs {
 impl KestrelMoeForwardCachedArgs {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: crate::abi_size::<Self>(),
             flags: 0,
             hidden: empty_tensor_view(),
             out: empty_tensor_view(),
@@ -398,7 +406,7 @@ impl KestrelMoeForwardCachedArgs {
 impl KestrelBackendApi {
     pub const fn new() -> Self {
         Self {
-            struct_size: core::mem::size_of::<Self>() as u32,
+            struct_size: crate::abi_size::<Self>(),
             abi_major: KESTREL_BACKEND_ABI_MAJOR,
             abi_minor: KESTREL_BACKEND_ABI_MINOR,
             reserved0: 0,

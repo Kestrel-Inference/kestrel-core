@@ -286,7 +286,7 @@ fn copy_model_vtable(api_ptr: *const KestrelModelApi) -> Result<KestrelModelApi,
 fn decode_model_plugin_info(
     info: &KestrelModelPluginInfo,
 ) -> Result<ModelPackageMetadata, BackendError> {
-    let base_size = size_of::<KestrelModelPluginInfo>() as u32;
+    let base_size = kestrel_backend_abi::abi_size::<KestrelModelPluginInfo>();
     if info.struct_size < base_size {
         return Err(BackendError::abi(format!(
             "KestrelModelPluginInfo struct_size {} is smaller than {base_size}",

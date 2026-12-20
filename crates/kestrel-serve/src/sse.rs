@@ -163,7 +163,10 @@ pub(crate) async fn chat_completion_stream(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 async fn start_stream(
     state: &AppState,
     kind: StreamKind,

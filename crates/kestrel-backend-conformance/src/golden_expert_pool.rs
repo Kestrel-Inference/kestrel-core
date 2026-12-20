@@ -3,6 +3,7 @@
 //! CPU golden reference for ABI v1.5 tiered-expert ops: host quantized
 //! matrices, router top-k selection, and cached-slot MoE forward.
 
+use crate::harness::{fixture_dim, fixture_len};
 use core::cmp::Ordering;
 
 use kestrel_backend_abi::{KESTREL_QUANT_BLOCK_SCALED, KESTREL_QUANT_PER_CHANNEL};
@@ -44,7 +45,7 @@ pub(crate) fn quant_matrix(
     let shape = [u64::from(rows), u64::from(cols)];
     match kind {
         KESTREL_QUANT_BLOCK_SCALED => {
-            let group = INT4_GROUP_SIZE as usize;
+            let group = fixture_len(INT4_GROUP_SIZE);
             if cols_usize % group != 0 {
                 return Err(format!(
                     "W4 group-32 columns {cols_usize} must be divisible by {group}"
@@ -171,7 +172,7 @@ pub(crate) fn moe_route_golden(
         let mut selected: Vec<(u32, f32)> = order
             .iter()
             .take(top_k)
-            .map(|&expert| (expert as u32, probabilities[expert]))
+            .map(|&expert| (fixture_dim(expert), probabilities[expert]))
             .collect();
         if norm_topk {
             let sum: f64 = selected.iter().map(|&(_, p)| f64::from(p)).sum();
@@ -224,7 +225,10 @@ pub(crate) struct SharedGolden<'a> {
     pub(crate) intermediate: usize,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep operation parameters in backend contract order"
+)]
 pub(crate) fn moe_forward_cached_golden(
     hidden: &[f32],
     tokens: usize,

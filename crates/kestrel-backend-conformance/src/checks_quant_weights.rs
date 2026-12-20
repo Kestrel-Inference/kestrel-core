@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::mem::size_of;
-
 use kestrel_backend::{
     BackendError, Context, EmbeddingArgs, GemmArgs, Plugin, PreparedWeight, Stream,
     WeightDataSource, WeightView,
@@ -489,7 +487,7 @@ fn verify_device_weight_sources(
 
 fn quant_schema(kind: u32, storage_dtype: u32, group_size: u32) -> KestrelQuantSchema {
     KestrelQuantSchema {
-        struct_size: size_of::<KestrelQuantSchema>() as u32,
+        struct_size: kestrel_backend_abi::abi_size::<KestrelQuantSchema>(),
         kind,
         storage_dtype,
         scale_dtype: KESTREL_DTYPE_F16,
@@ -522,7 +520,10 @@ fn try_prepare_custom(
     ctx.prepare_weight(&view).map(|_| ())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep operation parameters in backend contract order"
+)]
 fn expect_rejected_custom(
     label: &str,
     ctx: &Context,

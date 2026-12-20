@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "Each integration binary uses a subset of the shared fixture"
+)]
 
 use core::mem::size_of;
 use core::ptr;

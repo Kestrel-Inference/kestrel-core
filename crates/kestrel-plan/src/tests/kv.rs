@@ -178,13 +178,46 @@ fn qwen4_35b_like_1m_tiered_kv_uses_required_blocks_without_vram_charge() {
 
 #[test]
 fn tiered_kv_1m_block_count_is_independent_of_reported_vram() {
-    for vram_gib in [4, 24] {
+    for vram_gib in [4, 8, 24] {
         let devices = vec![f16_vram_candidate(vram_gib * GIB)];
         let request = one_million_context_request(qwen4_35b_like_model(0), false);
         let plan = plan_execution_with_fixed_overhead(&devices, &request, 512 * MIB)
             .expect("tiered plan should succeed when weights fit");
         assert_eq!(plan.stages[0].num_kv_blocks, 65_536);
     }
+}
+
+#[test]
+fn explicit_block_count_never_bypasses_reported_memory_limits() {
+    let devices = vec![f16_vram_candidate(8 * GIB)];
+    let mut req = one_million_context_request(qwen4_35b_like_model(GIB), true);
+    req.kv_blocks_per_stage = Some(65_536);
+    assert!(matches!(
+        expect_err(&devices, &req),
+        PlanError::InsufficientMemory(_)
+    ));
+    req.kv_cache_resident = false;
+    assert_eq!(expect_ok(&devices, &req).stages[0].num_kv_blocks, 65_536);
+    req.model.weight_bytes = 8 * GIB;
+    assert!(matches!(
+        expect_err(&devices, &req),
+        PlanError::InsufficientMemory(_)
+    ));
+}
+
+#[test]
+fn explicit_capacity_cannot_reserve_more_than_the_free_device_budget() {
+    let mut device = f16_vram_candidate(24 * GIB);
+    device.caps.vram_free_bytes = 8 * GIB;
+    let mut req = one_million_context_request(qwen4_35b_like_model(GIB), true);
+    req.max_context = 16;
+    req.kv_blocks_per_stage = Some(65_536);
+    assert!(matches!(
+        expect_err(&[device.clone()], &req),
+        PlanError::InsufficientMemory(_)
+    ));
+    req.kv_blocks_per_stage = Some(2);
+    assert_eq!(expect_ok(&[device], &req).stages[0].num_kv_blocks, 2);
 }
 
 #[test]

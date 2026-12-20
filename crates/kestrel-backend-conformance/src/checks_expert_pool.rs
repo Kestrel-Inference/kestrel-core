@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::harness::fixture_dim;
 use kestrel_backend::{
     BackendError, Context, ExpertPool, ExpertPoolLayout, HostQuantKind, HostQuantMatrix, Plugin,
     PreparedWeight, Stream, TensorView,
@@ -15,9 +16,8 @@ use crate::dtype::{decode_u32, encode_u32};
 use crate::golden_expert_pool::{dense_values, moe_route_golden, quant_matrix};
 use crate::harness::{
     allocate, allocation_bytes, alternative_float_dtype, check_f32_tolerance, check_u32_equal,
-    dense_view, download_buffer, download_f32, expect_client_invalid_argument,
-    is_unsupported_error, open_session, run_for_dtypes, skipped_detail, sync, upload_bytes,
-    upload_f32,
+    dense_view, download_buffer, download_f32, expect_client_invalid_argument, open_session,
+    run_for_dtypes, skipped_detail, sync, upload_bytes, upload_f32,
 };
 
 fn verify_route(ctx: &Context, stream: &Stream, dtype: u32) -> Result<(), String> {
@@ -62,9 +62,9 @@ fn verify_route(ctx: &Context, stream: &Stream, dtype: u32) -> Result<(), String
                 KESTREL_DTYPE_F32,
                 &[tokens as u64, top_k as u64],
             )?,
-            experts as u32,
-            top_k as u32,
-            hidden as u32,
+            fixture_dim(experts),
+            fixture_dim(top_k),
+            fixture_dim(hidden),
             norm_topk,
         )
         .map_err(|error| format!("{label} failed: {error}"))?;
@@ -105,9 +105,9 @@ fn verify_route(ctx: &Context, stream: &Stream, dtype: u32) -> Result<(), String
         &router,
         dense_view(&empty_idx, KESTREL_DTYPE_UINT32, &[0, top_k as u64])?,
         dense_view(&empty_prob, KESTREL_DTYPE_F32, &[0, top_k as u64])?,
-        experts as u32,
-        top_k as u32,
-        hidden as u32,
+        fixture_dim(experts),
+        fixture_dim(top_k),
+        fixture_dim(hidden),
         false,
     )
     .map_err(|error| format!("moe_route zero tokens failed: {error}"))?;
@@ -276,15 +276,30 @@ fn verify_validation(
         dense_view(&prob_buffer, KESTREL_DTYPE_F32, &[1, top_k as u64])
     };
     for (label, num_experts, top_k_value, hidden_size) in [
-        ("route zero num_experts", 0, top_k as u32, hidden as u32),
-        ("route zero top_k", experts as u32, 0, hidden as u32),
+        (
+            "route zero num_experts",
+            0,
+            fixture_dim(top_k),
+            fixture_dim(hidden),
+        ),
+        (
+            "route zero top_k",
+            fixture_dim(experts),
+            0,
+            fixture_dim(hidden),
+        ),
         (
             "route top_k above num_experts",
-            experts as u32,
+            fixture_dim(experts),
             4,
-            hidden as u32,
+            fixture_dim(hidden),
         ),
-        ("route zero hidden_size", experts as u32, top_k as u32, 0),
+        (
+            "route zero hidden_size",
+            fixture_dim(experts),
+            fixture_dim(top_k),
+            0,
+        ),
     ] {
         expect_client_invalid_argument(
             label,
@@ -311,9 +326,9 @@ fn verify_validation(
             &router,
             ok_idx()?,
             ok_prob()?,
-            experts as u32,
-            top_k as u32,
-            hidden as u32,
+            fixture_dim(experts),
+            fixture_dim(top_k),
+            fixture_dim(hidden),
             false,
         ),
     )?;
@@ -327,9 +342,9 @@ fn verify_validation(
             &router,
             ok_idx()?,
             ok_prob()?,
-            experts as u32,
-            top_k as u32,
-            hidden as u32,
+            fixture_dim(experts),
+            fixture_dim(top_k),
+            fixture_dim(hidden),
             false,
         ),
     )?;
@@ -342,9 +357,9 @@ fn verify_validation(
             &router,
             dense_view(&idx_buffer, KESTREL_DTYPE_F32, &[1, top_k as u64])?,
             ok_prob()?,
-            experts as u32,
-            top_k as u32,
-            hidden as u32,
+            fixture_dim(experts),
+            fixture_dim(top_k),
+            fixture_dim(hidden),
             false,
         ),
     )?;
@@ -357,9 +372,9 @@ fn verify_validation(
             &router,
             ok_idx()?,
             dense_view(&prob_buffer, KESTREL_DTYPE_F16, &[1, top_k as u64])?,
-            experts as u32,
-            top_k as u32,
-            hidden as u32,
+            fixture_dim(experts),
+            fixture_dim(top_k),
+            fixture_dim(hidden),
             false,
         ),
     )?;
@@ -372,9 +387,9 @@ fn verify_validation(
             &router,
             dense_view(&idx_buffer, KESTREL_DTYPE_UINT32, &[1, 1])?,
             ok_prob()?,
-            experts as u32,
-            top_k as u32,
-            hidden as u32,
+            fixture_dim(experts),
+            fixture_dim(top_k),
+            fixture_dim(hidden),
             false,
         ),
     )?;
@@ -388,9 +403,9 @@ fn verify_validation(
             &short_router,
             ok_idx()?,
             ok_prob()?,
-            experts as u32,
-            top_k as u32,
-            hidden as u32,
+            fixture_dim(experts),
+            fixture_dim(top_k),
+            fixture_dim(hidden),
             false,
         ),
     )?;
@@ -442,11 +457,11 @@ fn verify_validation(
             up,
             down_w,
             gate_w,
-            experts as u32,
-            top_k as u32,
+            fixture_dim(experts),
+            fixture_dim(top_k),
             intermediate,
             shared_inter,
-            hidden as u32,
+            fixture_dim(hidden),
         )
     };
     let ok_out = || -> Result<TensorView<'_>, String> {
@@ -689,9 +704,9 @@ fn verify_validation(
             &router,
             ok_idx()?,
             ok_prob()?,
-            experts as u32,
-            top_k as u32,
-            hidden as u32,
+            fixture_dim(experts),
+            fixture_dim(top_k),
+            fixture_dim(hidden),
             false,
         ),
     )?;
@@ -704,77 +719,8 @@ fn verify_validation(
     Ok(())
 }
 
-fn probe_optional_expert_pool_ops(
-    ctx: &Context,
-    stream: &Stream,
-    dtype: u32,
-) -> Result<bool, String> {
-    let layout = ExpertPoolLayout {
-        gate_up_rows: 2,
-        gate_up_cols: 1,
-        down_rows: 1,
-        down_cols: 1,
-        quant_kind: HostQuantKind::W8PerChannel,
-    };
-    let pool = match ctx.create_expert_pool(0, layout) {
-        Ok(pool) => pool,
-        Err(error) if is_unsupported_error(&error) => return Ok(false),
-        Err(error) => {
-            return Err(format!(
-                "expert_pool probe expert_pool_create failed: {error}"
-            ));
-        }
-    };
-    let router = prepare_dense(ctx, dtype, 1, 1, &[1.0])?;
-    let hidden_buffer = allocate(ctx, allocation_bytes(&[0, 1], dtype)?)?;
-    let indices_buffer = allocate(ctx, allocation_bytes(&[0, 1], KESTREL_DTYPE_UINT32)?)?;
-    let probs_buffer = allocate(ctx, allocation_bytes(&[0, 1], KESTREL_DTYPE_F32)?)?;
-    match route_with(
-        ctx,
-        stream,
-        dense_view(&hidden_buffer, dtype, &[0, 1])?,
-        &router,
-        dense_view(&indices_buffer, KESTREL_DTYPE_UINT32, &[0, 1])?,
-        dense_view(&probs_buffer, KESTREL_DTYPE_F32, &[0, 1])?,
-        1,
-        1,
-        1,
-        false,
-    ) {
-        Ok(()) => {}
-        Err(error) if is_unsupported_error(&error) => return Ok(false),
-        Err(error) => return Err(format!("expert_pool probe moe_route failed: {error}")),
-    }
-    let out_buffer = allocate(ctx, allocation_bytes(&[0, 1], dtype)?)?;
-    let slots_buffer = upload_bytes(ctx, stream, &encode_u32(&[u32::MAX]))?;
-    match cached_with(
-        ctx,
-        stream,
-        dense_view(&hidden_buffer, dtype, &[0, 1])?,
-        dense_view(&out_buffer, dtype, &[0, 1])?,
-        dense_view(&indices_buffer, KESTREL_DTYPE_UINT32, &[0, 1])?,
-        dense_view(&probs_buffer, KESTREL_DTYPE_F32, &[0, 1])?,
-        dense_view(&slots_buffer, KESTREL_DTYPE_UINT32, &[1])?,
-        &pool,
-        None,
-        None,
-        None,
-        1,
-        1,
-        1,
-        1,
-        1,
-    ) {
-        Ok(()) => {}
-        Err(error) if is_unsupported_error(&error) => return Ok(false),
-        Err(error) => {
-            return Err(format!(
-                "expert_pool probe moe_forward_cached failed: {error}"
-            ));
-        }
-    }
-    Ok(true)
-}
+mod probe;
+use probe::probe_optional_expert_pool_ops;
 
 pub(crate) fn expert_pool_ops(plugin: &Plugin, dtypes: &[u32]) -> Result<String, String> {
     let caps = plugin

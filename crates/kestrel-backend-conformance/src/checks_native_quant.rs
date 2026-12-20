@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::mem::size_of;
-
+use crate::harness::fixture_dim;
 use kestrel_backend::{
     Context, ExpertPoolLayout, HostQuantKind, HostQuantMatrix, Plugin, PreparedWeight, Stream,
     WeightDataSource, WeightView,
@@ -133,7 +132,10 @@ fn check_gemm(
     compare_close(&actual, &expected, dtype, label)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep operation parameters in backend contract order"
+)]
 fn check_embedding(
     ctx: &Context,
     stream: &Stream,
@@ -278,28 +280,28 @@ fn verify_native_pool_cached(
     let shared_gate = golden_native_quant::fixture(kind, 1, hidden, seed + 6)?;
 
     let layout = ExpertPoolLayout {
-        gate_up_rows: (2 * intermediate) as u32,
-        gate_up_cols: hidden as u32,
-        down_rows: hidden as u32,
-        down_cols: intermediate as u32,
+        gate_up_rows: fixture_dim(2 * intermediate),
+        gate_up_cols: fixture_dim(hidden),
+        down_rows: fixture_dim(hidden),
+        down_cols: fixture_dim(intermediate),
         quant_kind: host_kind,
     };
     let pool = ctx
-        .create_expert_pool(max_slots as u32, layout)
+        .create_expert_pool(fixture_dim(max_slots), layout)
         .map_err(|error| format!("{} create_expert_pool failed: {error}", kind_label(kind)))?;
     for (slot, gate, down) in [(0u32, &gate0, &down0), (1u32, &gate1, &down1)] {
         let gate_desc = HostQuantMatrix::native(
             host_kind,
-            gate.rows as u32,
-            gate.cols as u32,
+            fixture_dim(gate.rows),
+            fixture_dim(gate.cols),
             u64::from(slot),
             &gate.data,
         )
         .map_err(|error| format!("{} gate descriptor: {error}", kind_label(kind)))?;
         let down_desc = HostQuantMatrix::native(
             host_kind,
-            down.rows as u32,
-            down.cols as u32,
+            fixture_dim(down.rows),
+            fixture_dim(down.cols),
             100 + u64::from(slot),
             &down.data,
         )
@@ -373,15 +375,15 @@ fn verify_native_pool_cached(
             up,
             down_w,
             gate_w,
-            experts as u32,
-            top_k as u32,
-            intermediate as u32,
+            fixture_dim(experts),
+            fixture_dim(top_k),
+            fixture_dim(intermediate),
             if shared_mode > 0 {
-                shared_intermediate as u32
+                fixture_dim(shared_intermediate)
             } else {
                 0
             },
-            hidden as u32,
+            fixture_dim(hidden),
         )
         .map_err(|error| format!("{label} forward failed: {error}"))?;
         sync(stream)?;
@@ -444,8 +446,8 @@ fn verify_negative_validation(ctx: &Context, stream: &Stream, kind: u32) -> Resu
         "native matrix short data",
         HostQuantMatrix::native(
             host_kind,
-            rows as u32,
-            cols as u32,
+            fixture_dim(rows),
+            fixture_dim(cols),
             1,
             &native.data[..native.data.len() - 1],
         )
@@ -453,15 +455,21 @@ fn verify_negative_validation(ctx: &Context, stream: &Stream, kind: u32) -> Resu
     )?;
     expect_client_invalid_argument(
         "native matrix misaligned cols",
-        HostQuantMatrix::native(host_kind, rows as u32, (cols - 1) as u32, 1, &native.data)
-            .map(|_| ()),
+        HostQuantMatrix::native(
+            host_kind,
+            fixture_dim(rows),
+            fixture_dim(cols - 1),
+            1,
+            &native.data,
+        )
+        .map(|_| ()),
     )?;
     expect_client_invalid_argument(
         "native matrix non-native kind",
         HostQuantMatrix::native(
             HostQuantKind::W8PerChannel,
-            rows as u32,
-            cols as u32,
+            fixture_dim(rows),
+            fixture_dim(cols),
             1,
             &native.data,
         )
@@ -469,9 +477,9 @@ fn verify_negative_validation(ctx: &Context, stream: &Stream, kind: u32) -> Resu
     )?;
     let bad_layout = ExpertPoolLayout {
         gate_up_rows: 4,
-        gate_up_cols: (cols - 1) as u32,
+        gate_up_cols: fixture_dim(cols - 1),
         down_rows: 2,
-        down_cols: cols as u32,
+        down_cols: fixture_dim(cols),
         quant_kind: host_kind,
     };
     expect_client_invalid_argument(
@@ -480,12 +488,12 @@ fn verify_negative_validation(ctx: &Context, stream: &Stream, kind: u32) -> Resu
     )?;
 
     let base = KestrelQuantSchema {
-        struct_size: size_of::<KestrelQuantSchema>() as u32,
+        struct_size: kestrel_backend_abi::abi_size::<KestrelQuantSchema>(),
         kind,
         storage_dtype: KESTREL_DTYPE_UINT8,
         scale_dtype: KESTREL_DTYPE_UNKNOWN,
         zero_point_dtype: KESTREL_DTYPE_UNKNOWN,
-        group_size: cols as u32,
+        group_size: fixture_dim(cols),
         flags: 0,
         reserved0: 0,
     };
@@ -576,10 +584,10 @@ fn verify_negative_validation(ctx: &Context, stream: &Stream, kind: u32) -> Resu
     })?;
 
     let layout = ExpertPoolLayout {
-        gate_up_rows: (2 * cols) as u32,
-        gate_up_cols: cols as u32,
-        down_rows: cols as u32,
-        down_cols: cols as u32,
+        gate_up_rows: fixture_dim(2 * cols),
+        gate_up_cols: fixture_dim(cols),
+        down_rows: fixture_dim(cols),
+        down_cols: fixture_dim(cols),
         quant_kind: host_kind,
     };
     let pool = ctx
@@ -589,14 +597,20 @@ fn verify_negative_validation(ctx: &Context, stream: &Stream, kind: u32) -> Resu
     let down_native = golden_native_quant::fixture(kind, cols, cols, 89)?;
     let gate = HostQuantMatrix::native(
         host_kind,
-        (2 * cols) as u32,
-        cols as u32,
+        fixture_dim(2 * cols),
+        fixture_dim(cols),
         1,
         &gate_native.data,
     )
     .map_err(|error| format!("native validation gate: {error}"))?;
-    let down = HostQuantMatrix::native(host_kind, cols as u32, cols as u32, 2, &down_native.data)
-        .map_err(|error| format!("native validation down: {error}"))?;
+    let down = HostQuantMatrix::native(
+        host_kind,
+        fixture_dim(cols),
+        fixture_dim(cols),
+        2,
+        &down_native.data,
+    )
+    .map_err(|error| format!("native validation down: {error}"))?;
     let short_gate = HostQuantMatrix {
         data: &gate_native.data[..gate_native.data.len() - 1],
         ..gate

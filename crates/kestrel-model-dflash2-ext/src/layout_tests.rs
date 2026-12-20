@@ -1,6 +1,11 @@
 use core::mem::{align_of, offset_of, size_of};
 
-use crate::*;
+use crate::{
+    KESTREL_DFLASH2_EXT_NAME, KESTREL_DFLASH2_EXT_V1_SIZE, KESTREL_DFLASH2_EXT_VERSION,
+    KestrelDflash2AttentionArgs, KestrelDflash2ConvArgs, KestrelDflash2ExtensionV1,
+    KestrelDflash2SelectorArgs, KestrelTensorView, empty_dflash2_attention_args,
+    empty_dflash2_conv_args, empty_dflash2_extension_v1, empty_dflash2_selector_args,
+};
 
 #[test]
 fn dflash2_conv_args_layout() {

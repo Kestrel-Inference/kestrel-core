@@ -646,6 +646,10 @@ impl Mistral5Ops {
     }
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "The ABI extension name is a static ASCII C string"
+)]
 fn extension_name() -> &'static str {
     KESTREL_MISTRAL5_EXT_NAME
         .to_str()

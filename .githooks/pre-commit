@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+git diff --cached --check
+if ! git diff --quiet -- '*.rs' '*.toml' '*.cpp' '*.cu' '*.h' '*.cuh' '*.sh' '*.json' '.githooks' 'scripts'; then
+  echo 'Unstaged source or gate changes would invalidate the index checks.' >&2
+  exit 1
+fi
+root=$(git rev-parse --show-toplevel)
+repo=.
+if [[ -f "$root/crates/Cargo.toml" ]]; then
+  core=$root
+else
+  core="$root/../kestrel-core"
+  repo="../$(basename "$root")"
+fi
+# The shared checks run Git in sibling worktrees with their own indexes.
+unset $(git rev-parse --local-env-vars)
+cd "$core"
+bash scripts/check.sh --guardrails
+exec bash scripts/lint.sh "$repo"

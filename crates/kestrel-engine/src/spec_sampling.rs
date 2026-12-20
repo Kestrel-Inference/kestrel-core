@@ -210,7 +210,7 @@ pub fn target_distribution(
             continue;
         }
         let value = logit as f64;
-        let is_max = value == max_logit;
+        let is_max = value >= max_logit;
         let weight = if is_max {
             1.0
         } else if max_logit == f64::INFINITY {
@@ -416,7 +416,10 @@ pub struct SpeculativeVerifyOutcome {
 /// only along proposals that are actually accepted; forced-close rows use the
 /// point-mass target at the close token. Returns the accepted proposal prefix
 /// length and the correction/bonus token that follows it.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 pub fn verify_speculative_rows(
     logits_rows: &[f32],
     verify_len: usize,

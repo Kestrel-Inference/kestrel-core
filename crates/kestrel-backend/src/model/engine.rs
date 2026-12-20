@@ -281,7 +281,7 @@ impl ModelEngine {
                 let visual_token_count =
                     u32_from_usize(media.visual_token_positions.len(), "visual_token_count")?;
                 raw_items.push(KestrelModelMediaItem {
-                    struct_size: size_of::<KestrelModelMediaItem>() as u32,
+                    struct_size: kestrel_backend_abi::abi_size::<KestrelModelMediaItem>(),
                     flags: 0,
                     media_index: media.media_index,
                     kind: media.kind,

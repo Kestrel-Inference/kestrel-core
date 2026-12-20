@@ -322,8 +322,15 @@ fn assert_dense_engine_matches_golden(
         compute_dtype: Some(KESTREL_DTYPE_F32),
         kv_blocks_override: Some(KV_BLOCKS_OVERRIDE),
     };
+    let mut stream_config = config.clone();
+    stream_config
+        .model_options
+        .insert("streamLayers".into(), serde_json::Value::Bool(true));
+    let mut streamed = Engine::load(&plugin_path, temp_dir.path(), stream_config).unwrap();
+    assert!(streamed.streams_layers());
     let mut engine = Engine::load(&plugin_path, temp_dir.path(), config)
         .unwrap_or_else(|error| panic!("load {label} engine: {error}"));
+    assert!(!engine.streams_layers());
     assert_eq!(engine.plan().max_context, MAX_CONTEXT);
     assert_eq!(engine.plan().max_sequences, MAX_SEQUENCES);
     assert_eq!(engine.plan().block_size, BLOCK_SIZE);
@@ -347,7 +354,14 @@ fn assert_dense_engine_matches_golden(
         assert_eq!(output.tokens, *expected_tokens, "{label} token mismatch");
         assert_eq!(output.finish_reason, FinishReason::Length);
     }
+    assert_eq!(
+        streamed
+            .generate(&prompts, MAX_NEW_TOKENS, SamplingParams::greedy())
+            .unwrap(),
+        outputs
+    );
     let batch_requests = requests_for_prompts(&prompts, MAX_NEW_TOKENS);
+    assert_streaming_matches_unary(label, &mut streamed, &batch_requests, &outputs);
     assert_streaming_matches_unary(label, &mut engine, &batch_requests, &outputs);
 
     let requests: Vec<GenerateRequest> = prompts

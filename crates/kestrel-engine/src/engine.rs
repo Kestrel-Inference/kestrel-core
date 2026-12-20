@@ -7,7 +7,8 @@ use kestrel_kv::PagedKvPool;
 use kestrel_models::{
     DenseConfig, DenseModel, ForwardInput, StageBatch, StageForwardInput, StageForwardOutput,
 };
-use kestrel_plan::{DeviceCandidate, ExecutionPlan, PlanModel, PlanRequest, plan_execution};
+use kestrel_plan::{DeviceCandidate, ExecutionPlan, PlanModel, PlanRequest};
+mod dense_plan;
 use kestrel_weights::WeightReader;
 
 use crate::batch::{
@@ -79,7 +80,7 @@ impl Engine {
             ));
         }
         let model_config = DenseConfig::from_dir(model_dir)?;
-        let reader = WeightReader::open(model_dir)?;
+        let reader = std::sync::Arc::new(WeightReader::open(model_dir)?);
         let mut plugins = Vec::with_capacity(backends.len());
         let mut candidates = Vec::with_capacity(backends.len());
         for (stage_index, backend) in backends.iter().enumerate() {
@@ -123,7 +124,8 @@ impl Engine {
             kv_blocks_per_stage: config.kv_blocks_override,
             kv_cache_resident: true,
         };
-        let plan = plan_execution(&candidates, &plan_request)?;
+        let (plan, streamed) =
+            dense_plan::place(&candidates, plan_request, &model_config, &config, &reader)?;
         validate_stage_plan(&plan, backends.len(), model_config.num_hidden_layers)?;
         let stage_count = plan.stages.len();
         let mut stages = Vec::with_capacity(stage_count);
@@ -144,19 +146,26 @@ impl Engine {
                 .open_context(stage.device.device_index)
                 .map_err(backend_error)?;
             let stream = context.create_stream().map_err(backend_error)?;
-            let model = DenseModel::load_stage(
+            let source = if streamed {
+                kestrel_models::WeightSource::Streamed(std::sync::Arc::clone(&reader))
+            } else {
+                kestrel_models::WeightSource::Resident(&reader)
+            };
+            let model = DenseModel::load_partition(
                 &context,
                 &stream,
                 model_config.clone(),
-                &reader,
-                stage.compute_dtype,
-                plan.max_context,
-                plan.block_size,
-                stage.num_kv_blocks,
-                stage.start_layer,
-                stage.end_layer,
-                stage_index == 0,
-                stage_index + 1 == stage_count,
+                source,
+                kestrel_models::StageSettings {
+                    compute_dtype: stage.compute_dtype,
+                    max_context: plan.max_context,
+                    block_size: plan.block_size,
+                    num_kv_blocks: stage.num_kv_blocks,
+                    start_layer: stage.start_layer,
+                    end_layer: stage.end_layer,
+                    has_embed: stage_index == 0,
+                    has_head: stage_index + 1 == stage_count,
+                },
             )?;
             let pool = PagedKvPool::new(stage.num_kv_blocks, plan.block_size, true);
             validate_post_load_vram(
@@ -179,6 +188,10 @@ impl Engine {
             config: model_config,
             sample_scratch: SampleScratch::default(),
         })
+    }
+
+    pub fn streams_layers(&self) -> bool {
+        self.stages.iter().any(|stage| stage.model.streams_layers())
     }
 
     pub fn plan(&self) -> &ExecutionPlan {

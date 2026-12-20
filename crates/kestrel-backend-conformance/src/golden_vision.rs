@@ -113,7 +113,10 @@ pub(crate) fn gelu_golden(input: &[f32], tanh_approx: bool) -> Vec<f64> {
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep operation parameters in backend contract order"
+)]
 pub(crate) fn rope_2d_golden(
     q: &[f32],
     k: &[f32],
@@ -151,7 +154,10 @@ pub(crate) fn rope_2d_golden(
     (rotate(q, num_q_heads), rotate(k, num_kv_heads))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep operation parameters in backend contract order"
+)]
 pub(crate) fn varlen_sdpa_golden(
     q: &[f32],
     k: &[f32],
