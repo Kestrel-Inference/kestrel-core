@@ -1,0 +1,28 @@
+[package]
+name = "kestrel-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "kestrel"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing-subscriber.workspace = true
+kestrel-backend.workspace = true
+kestrel-backend-abi.workspace = true
+kestrel-backend-conformance.workspace = true
+kestrel-chat.workspace = true
+kestrel-engine.workspace = true
+kestrel-model-protocol.workspace = true
+kestrel-models.workspace = true
+kestrel-plan.workspace = true
+kestrel-serve = { path = "../kestrel-serve" }
+kestrel-vision = { path = "../kestrel-vision" }
+kestrel-weights.workspace = true

@@ -1,0 +1,10 @@
+[package]
+name = "kestrel-plan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kestrel-backend.workspace = true
+kestrel-backend-abi.workspace = true
+thiserror.workspace = true

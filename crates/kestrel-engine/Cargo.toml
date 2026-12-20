@@ -1,0 +1,15 @@
+[package]
+name = "kestrel-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kestrel-backend.workspace = true
+kestrel-backend-abi.workspace = true
+kestrel-kv.workspace = true
+kestrel-plan.workspace = true
+kestrel-weights.workspace = true
+kestrel-models.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

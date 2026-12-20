@@ -1,0 +1,16 @@
+[package]
+name = "kestrel-chat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+base64.workspace = true
+fancy-regex = "0.14"
+kestrel-model-protocol.workspace = true
+regex = "1"
+serde.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+thiserror.workspace = true
+tokenizers.workspace = true
+minijinja.workspace = true

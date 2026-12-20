@@ -1,0 +1,10 @@
+[package]
+name = "kestrel-quant"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kestrel-weights.workspace = true
+rayon = "1"
+thiserror.workspace = true

@@ -1,0 +1,83 @@
+[workspace]
+resolver = "2"
+members = [
+    "kestrel-backend-abi",
+    "kestrel-model-abi",
+    "kestrel-model-protocol",
+    "kestrel-backend",
+    "kestrel-backend-conformance",
+    "kestrel-plan",
+    "kestrel-weights",
+    "kestrel-quant",
+    "kestrel-storage",
+    "kestrel-kv",
+    "kestrel-chat",
+    "kestrel-models",
+    "kestrel-dflash2",
+    "kestrel-vision",
+    "kestrel-vision-ext",
+    "kestrel-model-dflash2-ext",
+    "kestrel-model-qwen4-ext",
+    "kestrel-model-glimmer-ext",
+    "kestrel-model-mistral5-ext",
+    "kestrel-engine",
+    "kestrel-serve",
+    "kestrel-cli",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+kestrel-backend-abi = { path = "kestrel-backend-abi" }
+kestrel-model-abi = { path = "kestrel-model-abi" }
+kestrel-model-protocol = { path = "kestrel-model-protocol" }
+kestrel-backend = { path = "kestrel-backend" }
+kestrel-backend-conformance = { path = "kestrel-backend-conformance" }
+kestrel-plan = { path = "kestrel-plan" }
+kestrel-weights = { path = "kestrel-weights" }
+kestrel-quant = { path = "kestrel-quant" }
+kestrel-storage = { path = "kestrel-storage" }
+kestrel-kv = { path = "kestrel-kv" }
+kestrel-chat = { path = "kestrel-chat" }
+kestrel-models = { path = "kestrel-models" }
+kestrel-dflash2 = { path = "kestrel-dflash2" }
+kestrel-vision = { path = "kestrel-vision" }
+kestrel-vision-ext = { path = "kestrel-vision-ext" }
+kestrel-model-dflash2-ext = { path = "kestrel-model-dflash2-ext" }
+kestrel-model-qwen4-ext = { path = "kestrel-model-qwen4-ext" }
+kestrel-model-glimmer-ext = { path = "kestrel-model-glimmer-ext" }
+kestrel-model-mistral5-ext = { path = "kestrel-model-mistral5-ext" }
+kestrel-engine = { path = "kestrel-engine" }
+kestrel-serve = { path = "kestrel-serve" }
+kestrel-cli = { path = "kestrel-cli" }
+anyhow = "1"
+axum = "0.7"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+fancy-regex = "0.14"
+futures = "0.3"
+image = { version = "0.25", default-features = false }
+libc = "0.2"
+libloading = "0.8"
+minijinja = { version = "2", features = ["builtins", "json", "loop_controls"] }
+parking_lot = "0.12"
+rayon = "1"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"] }
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+uuid = { version = "1", features = ["v4"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"

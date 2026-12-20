@@ -1,0 +1,9 @@
+[package]
+name = "kestrel-model-glimmer-ext"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kestrel-backend-abi.workspace = true
+kestrel-backend.workspace = true

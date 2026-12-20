@@ -1,0 +1,21 @@
+[package]
+name = "kestrel-backend-conformance"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kestrel-backend.workspace = true
+kestrel-backend-abi.workspace = true
+kestrel-model-qwen4-ext.workspace = true
+kestrel-model-mistral5-ext.workspace = true
+kestrel-model-glimmer-ext.workspace = true
+kestrel-model-dflash2-ext.workspace = true
+kestrel-vision-ext.workspace = true
+kestrel-weights.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+libloading.workspace = true

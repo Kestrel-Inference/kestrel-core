@@ -1,0 +1,527 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Qwen4-specific backend extension contract (Qwen4 ops and QSA ops).
+#![deny(unsafe_op_in_unsafe_fn)]
+
+use core::ffi::CStr;
+
+use kestrel_backend_abi::{
+    KestrelContext, KestrelPreparedWeight, KestrelStatus, KestrelStream, KestrelTensorView,
+    empty_tensor_view,
+};
+
+pub const KESTREL_QWEN4_OPS_EXT_NAME: &CStr = c"qwen4.ops";
+pub const KESTREL_QWEN4_OPS_EXT_VERSION: u32 = 1;
+pub const KESTREL_QWEN4_QSA_EXT_NAME: &CStr = c"qwen4.qsa.ops";
+pub const KESTREL_QWEN4_QSA_EXT_VERSION: u32 = 1;
+pub const KESTREL_QWEN4_OPS_EXT_V1_SIZE: u32 =
+    core::mem::size_of::<KestrelQwen4OpsExtensionV1>() as u32;
+pub const KESTREL_QWEN4_QSA_EXT_V1_SIZE: u32 =
+    core::mem::size_of::<KestrelQwen4QsaExtensionV1>() as u32;
+
+pub const KESTREL_GDN_FLAG_SIGMOID_GATE: u32 = 1 << 0;
+pub const KESTREL_QSA_INDEXER_FLAG_INTERLEAVED: u32 = 1 << 0;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct KestrelGdnCoreArgs {
+    pub struct_size: u32,
+    pub flags: u32,
+    pub qkv: KestrelTensorView,
+    pub z: KestrelTensorView,
+    pub b: KestrelTensorView,
+    pub a: KestrelTensorView,
+    pub conv_weight: KestrelTensorView,
+    pub dt_bias: KestrelTensorView,
+    pub a_log: KestrelTensorView,
+    pub norm_weight: KestrelTensorView,
+    pub out: KestrelTensorView,
+    pub conv_state: KestrelTensorView,
+    pub ssm_state: KestrelTensorView,
+    pub seq_slots: KestrelTensorView,
+    pub query_lens: KestrelTensorView,
+    pub rms_eps: f32,
+    pub l2norm_eps: f32,
+    pub num_k_heads: u32,
+    pub num_v_heads: u32,
+    pub key_head_dim: u32,
+    pub value_head_dim: u32,
+    pub conv_kernel: u32,
+    pub reserved0: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct KestrelHyperConnectionPreArgs {
+    pub struct_size: u32,
+    pub flags: u32,
+    pub input: KestrelTensorView,
+    pub norm_weight: KestrelTensorView,
+    pub down_weight: *mut KestrelPreparedWeight,
+    pub up_weight: *mut KestrelPreparedWeight,
+    pub inject_weight: *mut KestrelPreparedWeight,
+    pub mixed_out: KestrelTensorView,
+    pub inject_out: KestrelTensorView,
+    pub eps: f32,
+    pub hc_count: u32,
+    pub hidden_size: u32,
+    pub lowrank: u32,
+    pub reserved0: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct KestrelHyperConnectionPostArgs {
+    pub struct_size: u32,
+    pub flags: u32,
+    pub residual: KestrelTensorView,
+    pub block_out: KestrelTensorView,
+    pub inject_w: KestrelTensorView,
+    pub out: KestrelTensorView,
+    pub hc_count: u32,
+    pub hidden_size: u32,
+    pub reserved0: u32,
+    pub reserved1: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct KestrelPleForwardArgs {
+    pub struct_size: u32,
+    pub flags: u32,
+    pub hyper: KestrelTensorView,
+    pub ngram_rows: KestrelTensorView,
+    pub key_weight: *mut KestrelPreparedWeight,
+    pub value_weight: *mut KestrelPreparedWeight,
+    pub table_weight: *mut KestrelPreparedWeight,
+    pub norm_key: KestrelTensorView,
+    pub norm_query: KestrelTensorView,
+    pub norm_conv: KestrelTensorView,
+    pub conv_weight: KestrelTensorView,
+    pub out: KestrelTensorView,
+    pub conv_state: KestrelTensorView,
+    pub seq_slots: KestrelTensorView,
+    pub query_lens: KestrelTensorView,
+    pub eps: f32,
+    pub hc_count: u32,
+    pub hidden_size: u32,
+    pub ngram_heads: u32,
+    pub head_dim_per_ngram: u32,
+    pub ple_conv_kernel: u32,
+    pub conv_dilation: u32,
+    pub reserved0: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct KestrelPleEmbeddedArgs {
+    pub struct_size: u32,
+    pub flags: u32,
+    pub hyper: KestrelTensorView,
+    pub embeddings: KestrelTensorView,
+    pub key_weight: *mut KestrelPreparedWeight,
+    pub value_weight: *mut KestrelPreparedWeight,
+    pub norm_key: KestrelTensorView,
+    pub norm_query: KestrelTensorView,
+    pub norm_conv: KestrelTensorView,
+    pub conv_weight: KestrelTensorView,
+    pub out: KestrelTensorView,
+    pub conv_state: KestrelTensorView,
+    pub seq_slots: KestrelTensorView,
+    pub query_lens: KestrelTensorView,
+    pub eps: f32,
+    pub hc_count: u32,
+    pub hidden_size: u32,
+    pub ple_embed_dim: u32,
+    pub ple_conv_kernel: u32,
+    pub conv_dilation: u32,
+    pub reserved0: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct KestrelQsaIndexerArgs {
+    pub struct_size: u32,
+    pub flags: u32,
+    pub q: KestrelTensorView,
+    pub k_raw: KestrelTensorView,
+    pub k_norm: KestrelTensorView,
+    pub positions: KestrelTensorView,
+    pub cos_sin_cache: KestrelTensorView,
+    pub seq_slots: KestrelTensorView,
+    pub seq_lens: KestrelTensorView,
+    pub query_lens: KestrelTensorView,
+    pub pooled_keys: KestrelTensorView,
+    pub tail_keys: KestrelTensorView,
+    pub tail_group_start_pos: KestrelTensorView,
+    pub selected_out: KestrelTensorView,
+    pub eps: f32,
+    pub rotary_dim: u32,
+    pub num_heads: u32,
+    pub kv_heads: u32,
+    pub head_dim: u32,
+    pub compress_ratio: u32,
+    pub budget: u32,
+    pub reserved0: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct KestrelQsaAttentionArgs {
+    pub struct_size: u32,
+    pub flags: u32,
+    pub q: KestrelTensorView,
+    pub k_cache: KestrelTensorView,
+    pub v_cache: KestrelTensorView,
+    pub out: KestrelTensorView,
+    pub block_table: KestrelTensorView,
+    pub seq_lens: KestrelTensorView,
+    pub query_lens: KestrelTensorView,
+    pub selected_indices: KestrelTensorView,
+    pub softmax_scale: f32,
+    pub num_q_heads: u32,
+    pub num_kv_heads: u32,
+    pub head_dim: u32,
+    pub block_size: u32,
+    pub reserved0: u32,
+    pub reserved1: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct KestrelQwen4OpsExtensionV1 {
+    pub struct_size: u32,
+    pub version: u32,
+    pub gdn_core: Option<
+        unsafe extern "C" fn(
+            context: *mut KestrelContext,
+            stream: *mut KestrelStream,
+            args: *const KestrelGdnCoreArgs,
+        ) -> KestrelStatus,
+    >,
+    pub hyper_connection_pre: Option<
+        unsafe extern "C" fn(
+            context: *mut KestrelContext,
+            stream: *mut KestrelStream,
+            args: *const KestrelHyperConnectionPreArgs,
+        ) -> KestrelStatus,
+    >,
+    pub hyper_connection_post: Option<
+        unsafe extern "C" fn(
+            context: *mut KestrelContext,
+            stream: *mut KestrelStream,
+            args: *const KestrelHyperConnectionPostArgs,
+        ) -> KestrelStatus,
+    >,
+    pub ple_forward: Option<
+        unsafe extern "C" fn(
+            context: *mut KestrelContext,
+            stream: *mut KestrelStream,
+            args: *const KestrelPleForwardArgs,
+        ) -> KestrelStatus,
+    >,
+    pub ple_forward_embedded: Option<
+        unsafe extern "C" fn(
+            context: *mut KestrelContext,
+            stream: *mut KestrelStream,
+            args: *const KestrelPleEmbeddedArgs,
+        ) -> KestrelStatus,
+    >,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct KestrelQwen4QsaExtensionV1 {
+    pub struct_size: u32,
+    pub version: u32,
+    pub qsa_indexer: Option<
+        unsafe extern "C" fn(
+            context: *mut KestrelContext,
+            stream: *mut KestrelStream,
+            args: *const KestrelQsaIndexerArgs,
+        ) -> KestrelStatus,
+    >,
+    pub qsa_attention: Option<
+        unsafe extern "C" fn(
+            context: *mut KestrelContext,
+            stream: *mut KestrelStream,
+            args: *const KestrelQsaAttentionArgs,
+        ) -> KestrelStatus,
+    >,
+}
+
+impl KestrelGdnCoreArgs {
+    pub const fn new() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>() as u32,
+            flags: 0,
+            qkv: empty_tensor_view(),
+            z: empty_tensor_view(),
+            b: empty_tensor_view(),
+            a: empty_tensor_view(),
+            conv_weight: empty_tensor_view(),
+            dt_bias: empty_tensor_view(),
+            a_log: empty_tensor_view(),
+            norm_weight: empty_tensor_view(),
+            out: empty_tensor_view(),
+            conv_state: empty_tensor_view(),
+            ssm_state: empty_tensor_view(),
+            seq_slots: empty_tensor_view(),
+            query_lens: empty_tensor_view(),
+            rms_eps: 0.0,
+            l2norm_eps: 0.0,
+            num_k_heads: 0,
+            num_v_heads: 0,
+            key_head_dim: 0,
+            value_head_dim: 0,
+            conv_kernel: 0,
+            reserved0: 0,
+        }
+    }
+}
+
+impl KestrelHyperConnectionPreArgs {
+    pub const fn new() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>() as u32,
+            flags: 0,
+            input: empty_tensor_view(),
+            norm_weight: empty_tensor_view(),
+            down_weight: core::ptr::null_mut(),
+            up_weight: core::ptr::null_mut(),
+            inject_weight: core::ptr::null_mut(),
+            mixed_out: empty_tensor_view(),
+            inject_out: empty_tensor_view(),
+            eps: 0.0,
+            hc_count: 0,
+            hidden_size: 0,
+            lowrank: 0,
+            reserved0: 0,
+        }
+    }
+}
+
+impl KestrelHyperConnectionPostArgs {
+    pub const fn new() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>() as u32,
+            flags: 0,
+            residual: empty_tensor_view(),
+            block_out: empty_tensor_view(),
+            inject_w: empty_tensor_view(),
+            out: empty_tensor_view(),
+            hc_count: 0,
+            hidden_size: 0,
+            reserved0: 0,
+            reserved1: 0,
+        }
+    }
+}
+
+impl KestrelPleForwardArgs {
+    pub const fn new() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>() as u32,
+            flags: 0,
+            hyper: empty_tensor_view(),
+            ngram_rows: empty_tensor_view(),
+            key_weight: core::ptr::null_mut(),
+            value_weight: core::ptr::null_mut(),
+            table_weight: core::ptr::null_mut(),
+            norm_key: empty_tensor_view(),
+            norm_query: empty_tensor_view(),
+            norm_conv: empty_tensor_view(),
+            conv_weight: empty_tensor_view(),
+            out: empty_tensor_view(),
+            conv_state: empty_tensor_view(),
+            seq_slots: empty_tensor_view(),
+            query_lens: empty_tensor_view(),
+            eps: 0.0,
+            hc_count: 0,
+            hidden_size: 0,
+            ngram_heads: 0,
+            head_dim_per_ngram: 0,
+            ple_conv_kernel: 0,
+            conv_dilation: 0,
+            reserved0: 0,
+        }
+    }
+}
+
+impl KestrelPleEmbeddedArgs {
+    pub const fn new() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>() as u32,
+            flags: 0,
+            hyper: empty_tensor_view(),
+            embeddings: empty_tensor_view(),
+            key_weight: core::ptr::null_mut(),
+            value_weight: core::ptr::null_mut(),
+            norm_key: empty_tensor_view(),
+            norm_query: empty_tensor_view(),
+            norm_conv: empty_tensor_view(),
+            conv_weight: empty_tensor_view(),
+            out: empty_tensor_view(),
+            conv_state: empty_tensor_view(),
+            seq_slots: empty_tensor_view(),
+            query_lens: empty_tensor_view(),
+            eps: 0.0,
+            hc_count: 0,
+            hidden_size: 0,
+            ple_embed_dim: 0,
+            ple_conv_kernel: 0,
+            conv_dilation: 0,
+            reserved0: 0,
+        }
+    }
+}
+
+impl KestrelQsaIndexerArgs {
+    pub const fn new() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>() as u32,
+            flags: 0,
+            q: empty_tensor_view(),
+            k_raw: empty_tensor_view(),
+            k_norm: empty_tensor_view(),
+            positions: empty_tensor_view(),
+            cos_sin_cache: empty_tensor_view(),
+            seq_slots: empty_tensor_view(),
+            seq_lens: empty_tensor_view(),
+            query_lens: empty_tensor_view(),
+            pooled_keys: empty_tensor_view(),
+            tail_keys: empty_tensor_view(),
+            tail_group_start_pos: empty_tensor_view(),
+            selected_out: empty_tensor_view(),
+            eps: 0.0,
+            rotary_dim: 0,
+            num_heads: 0,
+            kv_heads: 0,
+            head_dim: 0,
+            compress_ratio: 0,
+            budget: 0,
+            reserved0: 0,
+        }
+    }
+}
+
+impl KestrelQsaAttentionArgs {
+    pub const fn new() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>() as u32,
+            flags: 0,
+            q: empty_tensor_view(),
+            k_cache: empty_tensor_view(),
+            v_cache: empty_tensor_view(),
+            out: empty_tensor_view(),
+            block_table: empty_tensor_view(),
+            seq_lens: empty_tensor_view(),
+            query_lens: empty_tensor_view(),
+            selected_indices: empty_tensor_view(),
+            softmax_scale: 0.0,
+            num_q_heads: 0,
+            num_kv_heads: 0,
+            head_dim: 0,
+            block_size: 0,
+            reserved0: 0,
+            reserved1: 0,
+        }
+    }
+}
+
+impl KestrelQwen4OpsExtensionV1 {
+    pub const fn new() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>() as u32,
+            version: KESTREL_QWEN4_OPS_EXT_VERSION,
+            gdn_core: None,
+            hyper_connection_pre: None,
+            hyper_connection_post: None,
+            ple_forward: None,
+            ple_forward_embedded: None,
+        }
+    }
+}
+
+impl KestrelQwen4QsaExtensionV1 {
+    pub const fn new() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>() as u32,
+            version: KESTREL_QWEN4_QSA_EXT_VERSION,
+            qsa_indexer: None,
+            qsa_attention: None,
+        }
+    }
+}
+
+pub const fn empty_gdn_core_args() -> KestrelGdnCoreArgs {
+    KestrelGdnCoreArgs::new()
+}
+
+pub const fn empty_hyper_connection_pre_args() -> KestrelHyperConnectionPreArgs {
+    KestrelHyperConnectionPreArgs::new()
+}
+
+pub const fn empty_hyper_connection_post_args() -> KestrelHyperConnectionPostArgs {
+    KestrelHyperConnectionPostArgs::new()
+}
+
+pub const fn empty_ple_forward_args() -> KestrelPleForwardArgs {
+    KestrelPleForwardArgs::new()
+}
+
+pub const fn empty_ple_embedded_args() -> KestrelPleEmbeddedArgs {
+    KestrelPleEmbeddedArgs::new()
+}
+
+pub const fn empty_qsa_indexer_args() -> KestrelQsaIndexerArgs {
+    KestrelQsaIndexerArgs::new()
+}
+
+pub const fn empty_qsa_attention_args() -> KestrelQsaAttentionArgs {
+    KestrelQsaAttentionArgs::new()
+}
+
+pub const fn empty_qwen4_ops_extension_v1() -> KestrelQwen4OpsExtensionV1 {
+    KestrelQwen4OpsExtensionV1::new()
+}
+
+pub const fn empty_qwen4_qsa_extension_v1() -> KestrelQwen4QsaExtensionV1 {
+    KestrelQwen4QsaExtensionV1::new()
+}
+
+macro_rules! impl_default_via_new {
+    ($($name:ident),+ $(,)?) => {
+        $(
+            impl Default for $name {
+                fn default() -> Self {
+                    Self::new()
+                }
+            }
+        )+
+    };
+}
+
+impl_default_via_new!(
+    KestrelGdnCoreArgs,
+    KestrelHyperConnectionPreArgs,
+    KestrelHyperConnectionPostArgs,
+    KestrelPleForwardArgs,
+    KestrelPleEmbeddedArgs,
+    KestrelQsaIndexerArgs,
+    KestrelQsaAttentionArgs,
+    KestrelQwen4OpsExtensionV1,
+    KestrelQwen4QsaExtensionV1,
+);
+
+mod ops;
+mod qsa;
+
+pub use ops::{
+    GdnCoreArgs, HyperConnectionPostArgs, HyperConnectionPreArgs, PleEmbeddedArgs, PleForwardArgs,
+    Qwen4Ops,
+};
+pub use qsa::{QsaAttentionArgs, QsaIndexerArgs, Qwen4QsaOps};
+
+#[cfg(test)]
+mod layout_tests;

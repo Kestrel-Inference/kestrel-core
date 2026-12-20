@@ -1,0 +1,29 @@
+[package]
+name = "kestrel-serve"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+futures.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+tokenizers.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+base64.workspace = true
+reqwest.workspace = true
+kestrel-backend.workspace = true
+kestrel-backend-abi.workspace = true
+kestrel-chat.workspace = true
+kestrel-engine.workspace = true
+kestrel-model-protocol.workspace = true
+kestrel-vision = { path = "../kestrel-vision" }
+kestrel-weights.workspace = true
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

@@ -1,0 +1,21 @@
+{
+  "name": "kestrel-example-model",
+  "packageVersion": "1.0.0",
+  "abiMajor": 1,
+  "abiMinor": 0,
+  "modelFamily": "example",
+  "architecture": "echo",
+  "capabilities": [
+    "tokenizer",
+    "chat",
+    "tools",
+    "reasoning"
+  ],
+  "library": {
+    "linuxX64": "libkestrel_model_example.so",
+    "linuxArm64": "libkestrel_model_example.so",
+    "windowsX64": "kestrel_model_example.dll",
+    "macosArm64": "libkestrel_model_example.dylib"
+  },
+  "runtimeDependencies": []
+}
