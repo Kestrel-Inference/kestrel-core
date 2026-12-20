@@ -4,8 +4,8 @@
 //! (262,144 compressed groups) with two query tokens whose selected positions
 //! must exactly match a CPU brute-force golden, including tie-breaking to the
 //! lower group id, newly completed tail-group selection, tail slots, and -1
-//! padding. This catches shared-memory/wave truncation bugs around the previous
-//! ~41,904-token cap while keeping memory bounded (head_dim 64, 1 KV head, F32).
+//! padding. This catches shared-memory and batching truncation while keeping
+//! memory bounded (head_dim 64, 1 KV head, F32).
 
 mod common;
 
@@ -241,7 +241,7 @@ fn qsa_1m_context_selection_matches_cpu_golden() {
     let stream = ctx.create_stream().expect("create stream");
 
     // Pre-filled pooled state: groups 0, 1, 500 tie at score 4.0 (lower id
-    // wins); group 262142 scores 6.0 (only reachable past the old 41,904 cap).
+    // wins); group 262142 scores 6.0 (only reachable with full 1M selection).
     let mut pooled_bytes = vec![0u8; MAX_GROUPS * KV_HEADS * HEAD_DIM * 4];
     let mut set_row = |group: usize, value: f32| {
         let start = group * KV_HEADS * HEAD_DIM * 4;
