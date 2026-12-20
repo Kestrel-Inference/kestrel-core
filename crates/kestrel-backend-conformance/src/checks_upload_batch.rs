@@ -8,10 +8,12 @@ use kestrel_backend_abi::{
     KESTREL_DTYPE_F32, KESTREL_DTYPE_UINT32, KESTREL_QUANT_BLOCK_SCALED, KESTREL_QUANT_PER_CHANNEL,
 };
 
-use crate::checks_v15_util::cached_with;
+use crate::checks_expert_pool_util::cached_with;
 use crate::dtype::encode_u32;
+use crate::golden_expert_pool::{
+    QuantMatrix, dense_values, moe_forward_cached_golden, quant_matrix,
+};
 use crate::golden_native_quant::{self, REPRESENTATIVE_KINDS, kind_label};
-use crate::golden_v15::{QuantMatrix, dense_values, moe_forward_cached_golden, quant_matrix};
 use crate::harness::{
     allocate, allocation_bytes, check_f32_tolerance, compare_close, dense_view, download_f32,
     expect_client_invalid_argument, is_unsupported_error, open_session, run_for_dtypes,

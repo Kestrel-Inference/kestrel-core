@@ -220,7 +220,7 @@ fn lora_multi_tenant_prefix_cache_isolation_and_same_adapter_hit() {
 
 #[test]
 fn dcp_aligned_allocation_eliminates_prefix_split_and_repeat_parity_drift() {
-    // Reproduces the exact RSI-0012 sequence under DCP=2:
+    // Reproduces the exact split-boundary cold-miss case sequence under DCP=2:
     //   1. pre-1 (104 tok = 7 blocks: 6 committed + 1 unhashed tail) leaves an odd next-ID in a flat FIFO.
     //   2. pre-2 (48 tok) shares block 0 with pre-1, splits at block 1, commits block 1.
     //   3. hot-2 + 6 identical repeats (same-1..6) hit blocks 0..1 (32 tok) and allocate logical
@@ -308,7 +308,7 @@ fn dcp_aligned_allocation_falls_back_across_shards_at_full_capacity() {
 
 #[test]
 fn commit_prefix_blocks_canonicalizes_duplicate_radix_blocks_and_reclaims_them() {
-    // Reproduces the hybrid split-boundary cold-miss case (RSI-0012):
+    // Reproduces the hybrid split-boundary cold-miss case (split-boundary cold-miss case):
     //   1. Seq 1 caches blocks [0, 1] in RadixTree (no hybrid checkpoint at block 1).
     //   2. Seq 2 shares block 0 but registers with max_prefix_blocks=0 (hybrid miss at block 1),
     //      prefills block 0 into a fresh physical block (e.g., 4), and commits block 0.

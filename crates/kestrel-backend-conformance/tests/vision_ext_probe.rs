@@ -398,7 +398,7 @@ fn run_scatter(b: &Backend, dtype: u32, flags: u32) -> Vec<f32> {
 }
 
 #[test]
-#[ignore = "requires built plugin cdylib; run tools/v3/check_nvidia.sh"]
+#[ignore = "requires built plugin cdylib; run conformance with the NVIDIA plugin"]
 fn vision_extension_gpu_probe_matches_reference() {
     let Some((target, reference)) = open_pair() else {
         eprintln!("skipping vision_extension_gpu_probe: plugins not built");

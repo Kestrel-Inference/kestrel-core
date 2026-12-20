@@ -10,7 +10,7 @@ use kestrel_backend_abi::*;
 use common::{Symbols, check_vtable_complete, copy_vtable_base};
 
 #[test]
-#[ignore = "requires built plugin cdylib; run tools/v3/check_p0.sh"]
+#[ignore = "requires built plugin cdylib; run kestrel conformance"]
 fn open_vtable_and_null_pointer_protocol() {
     let symbols = Symbols::load(&common::resolve_plugin_path());
     let info = symbols.query_info();

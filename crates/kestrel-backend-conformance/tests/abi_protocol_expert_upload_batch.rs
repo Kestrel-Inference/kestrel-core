@@ -153,8 +153,8 @@ unsafe fn run_cached(
 }
 
 #[test]
-#[ignore = "requires built plugin cdylib; run tools/v3/check_p0.sh"]
-fn expert_pool_upload_batch_v22_protocol() {
+#[ignore = "requires built plugin cdylib; run kestrel conformance"]
+fn expert_pool_upload_batch_protocol() {
     let symbols = Symbols::load(&common::resolve_plugin_path());
     let info = symbols.query_info();
     assert_eq!(info.abi_major, 1);

@@ -14,11 +14,11 @@ use kestrel_backend_abi::{
     KestrelQuantSchema,
 };
 
-use crate::checks_v15_util::cached_with;
+use crate::checks_expert_pool_util::cached_with;
 use crate::dtype::encode_u32;
 use crate::golden::{self, GemmGolden};
+use crate::golden_expert_pool::{SharedGolden, dense_values, moe_forward_cached_golden};
 use crate::golden_native_quant::{NVFP4_GROUP_ELEMENTS, kind_label, nvfp4_fixture};
-use crate::golden_v15::{SharedGolden, dense_values, moe_forward_cached_golden};
 use crate::harness::{
     allocate, allocation_bytes, compare_close, dense_view, download_f32,
     expect_client_invalid_argument, open_session, representable_values, run_for_dtypes, sync,

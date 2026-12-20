@@ -656,13 +656,13 @@ mod tests {
     fn label_values_escape_backslash_quote_and_newline() {
         let state = MetricsState::new();
         state.update(sample_stats());
-        let model = "org/vllm\"qwen\\4\nmini";
+        let model = "org/kestrel\"qwen\\4\nmini";
         let body = state.render_prometheus(model);
         assert!(body.contains(
-            "kestrel_spec_decode_draft_tokens_total{model=\"org/vllm\\\"qwen\\\\4\\nmini\"} 100\n"
+            "kestrel_spec_decode_draft_tokens_total{model=\"org/kestrel\\\"qwen\\\\4\\nmini\"} 100\n"
         ));
         assert!(
-            body.contains("kestrel_requests_total{model=\"org/vllm\\\"qwen\\\\4\\nmini\"} 0\n")
+            body.contains("kestrel_requests_total{model=\"org/kestrel\\\"qwen\\\\4\\nmini\"} 0\n")
         );
         assert!(body.ends_with('\n'));
         assert_eq!(body.lines().count(), 83);

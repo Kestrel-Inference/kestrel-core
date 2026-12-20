@@ -2,7 +2,7 @@
 
 //! Shared HuggingFace checkpoint quantization detection and NVFP4 payload
 //! transformation helpers (row gather, scale reconciliation, concat) used by
-//! the V3 model package loaders.
+//! the model package loaders.
 
 use crate::WeightError;
 use crate::convert::decode_to_f32;

@@ -333,7 +333,7 @@ fn dtype_tolerance(dtype: u32) -> f32 {
 }
 
 #[test]
-#[ignore = "requires built plugin cdylib; run tools/v3/check_nvidia.sh"]
+#[ignore = "requires built plugin cdylib; run conformance with the NVIDIA plugin"]
 fn glimmer_extension_gpu_probe_matches_reference() {
     let Some((target, reference)) = open_pair() else {
         eprintln!("skipping glimmer_extension_gpu_probe: plugins not built");

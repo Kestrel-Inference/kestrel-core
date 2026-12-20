@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Kestrel v1.0 — Hybrid Prefix Cache Types, Sparse Checkpoint Policy & FlashStates Cost Model.
 
-/// Eviction ranking policy for hybrid/stateful prefix checkpoints (SGLang `--radix-eviction-policy`).
+/// Eviction ranking policy for hybrid/stateful prefix checkpoints (host-side `--radix-eviction-policy`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum RadixEvictionPolicy {
-    /// SGLang FlashStates GreedyDual-Size + Aging (`state_cost`, PR #50122): protects expensive
+    /// host-side FlashStates GreedyDual-Size + Aging (`state_cost`, PR #50122): protects expensive
     /// long-context endpoints and high-fanout shared system forks against short-prompt storms.
     #[default]
     StateCost,
@@ -32,7 +32,7 @@ impl RadixEvictionPolicy {
 }
 
 /// Checkpoint retention level for hybrid/stateful prefix caching
-/// (SGLang `--hybrid-cache-checkpoints-level 1|2|3`, PR #49886).
+/// (host-side `--hybrid-cache-checkpoints-level 1|2|3`, PR #49886).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum HybridCheckpointLevel {
     /// Level 1 (`minimal`): endpoints & shared forks only (disables periodic reserve, demotes
@@ -99,12 +99,12 @@ pub enum HybridStateKind {
     CompactBoundary(Vec<u8>),
 }
 
-/// Eviction priority tier for cached hybrid checkpoints (`RSI-0076` + SGLang FlashStates).
+/// Eviction priority tier for cached hybrid checkpoints (`RSI-0076` + host-side FlashStates).
 ///
 /// - `Endpoint`: Terminal replay endpoints and shared-prefix fork points (highest priority).
 /// - `Periodic`: Interior periodic mid-prompt edit checkpoints (protected by a reserve floor
 ///   in production pools so `Endpoint` allocations cannot permanently starve them to zero).
-/// - `Superseded`: Obsolete linear-continuation parent turn snapshots (SGLang
+/// - `Superseded`: Obsolete linear-continuation parent turn snapshots (host-side
 ///   `--hybrid-cache-checkpoints-level 2` / Issue #20144 semantics): still reusable on retry
 ///   while free slots exist, but reclaimed FIRST under slot pressure before evicting any
 ///   `Periodic` or active `Endpoint` checkpoint.
@@ -241,7 +241,7 @@ impl SparseCheckpointPolicy {
     }
 }
 
-/// FlashStates `state_cost` rebuild utility (SGLang PR #50122): superlinear prefill rebuild
+/// FlashStates `state_cost` rebuild utility (host-side PR #50122): superlinear prefill rebuild
 /// cost (linear projections + quadratic attention) weighted by shared-fork reuse fan-out.
 /// Prompts under 1024 tokens quantize to 0 so tiny synthetic entries break ties strictly by LRU.
 #[inline]

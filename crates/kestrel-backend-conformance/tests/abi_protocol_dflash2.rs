@@ -15,8 +15,8 @@ use kestrel_model_dflash2_ext::{
 use common::Symbols;
 
 #[test]
-#[ignore = "requires built plugin cdylib; run tools/v3/check_p0.sh"]
-fn dflash2_ops_v14_protocol() {
+#[ignore = "requires built plugin cdylib; run kestrel conformance"]
+fn dflash2_ops_protocol() {
     let symbols = Symbols::load(&common::resolve_plugin_path());
     let info = symbols.query_info();
     assert_eq!(info.abi_major, 1);

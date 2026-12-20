@@ -2,7 +2,7 @@
 
 These instructions apply to all repositories under `github.com/Kestrel-Inference`.
 Kestrel is the independent v1 line (pure-Rust host + versioned C ABI backend
-plugins and model packages). There is no legacy compatibility layer.
+plugins and model packages). There is no compatibility layer for previous versions.
 
 ## Repository boundaries
 
@@ -36,7 +36,7 @@ plugins and model packages). There is no legacy compatibility layer.
   Rust layout tests in lockstep. Backend ABI v1.0 and Model Package ABI v1.0 are
   strict: exact major/minor match, full current struct sizes, fail closed.
 - No version compatibility code: do not accept old ABI minors, old struct sizes,
-  legacy symbols, legacy manifests, or old-version fallback branches. Version
+  old symbols, old manifests, or old-version fallback branches. Version
   bumps replace the single current contract; old plugins/packages fail closed.
 - No hardcoded workstation/NAS/cluster paths under source or scripts. Tests that
   need external checkpoints/metadata use environment variables and skip when

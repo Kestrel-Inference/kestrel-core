@@ -148,7 +148,7 @@ impl TokenDistribution {
     }
 }
 
-/// Canonical V3 greedy argmax: NaN logits are skipped, ties keep the lowest id.
+/// Canonical greedy argmax: NaN logits are skipped, ties keep the lowest id.
 pub fn argmax_token(logits: &[f32]) -> u32 {
     let mut best_index = 0u32;
     let mut best_value = f32::NEG_INFINITY;
@@ -166,7 +166,7 @@ pub fn argmax_token(logits: &[f32]) -> u32 {
     best_index
 }
 
-/// Exact target distribution matching the canonical V3 sampler filter.
+/// Exact target distribution matching the canonical sampler filter.
 ///
 /// When `forced_token` is set the distribution is a point mass at that token.
 /// Greedy (`temperature <= 0` or NaN) returns a point mass at the argmax.

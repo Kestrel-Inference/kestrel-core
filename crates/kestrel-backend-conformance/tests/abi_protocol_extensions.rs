@@ -16,7 +16,7 @@ struct ExtendedExtensionInfo {
 }
 
 #[test]
-#[ignore = "requires built plugin cdylib; run tools/v3/check_p0.sh"]
+#[ignore = "requires built plugin cdylib; run kestrel conformance"]
 fn query_extension_v2_protocol() {
     use kestrel_model_dflash2_ext::{
         KESTREL_DFLASH2_EXT_NAME, KESTREL_DFLASH2_EXT_V1_SIZE, KESTREL_DFLASH2_EXT_VERSION,
@@ -375,7 +375,7 @@ fn query_extension_v2_protocol() {
 }
 
 #[test]
-#[ignore = "requires built plugin cdylib; run tools/v3/check_p0.sh"]
+#[ignore = "requires built plugin cdylib; run kestrel conformance"]
 fn ple_forward_embedded_extension_protocol() {
     use kestrel_model_qwen4_ext::{
         KESTREL_QWEN4_OPS_EXT_NAME, KESTREL_QWEN4_OPS_EXT_VERSION, KestrelPleEmbeddedArgs,

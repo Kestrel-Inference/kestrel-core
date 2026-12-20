@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Host packing helpers and CPU golden for ABI v1.2 canonical quantized weights.
+//! Host packing helpers and CPU golden for ABI v1.0 canonical quantized weights.
 
 use kestrel_backend_abi::KESTREL_DTYPE_F16;
 

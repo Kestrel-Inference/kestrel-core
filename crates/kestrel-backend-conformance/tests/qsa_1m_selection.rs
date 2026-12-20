@@ -4,7 +4,7 @@
 //! (262,144 compressed groups) with two query tokens whose selected positions
 //! must exactly match a CPU brute-force golden, including tie-breaking to the
 //! lower group id, newly completed tail-group selection, tail slots, and -1
-//! padding. This catches shared-memory/wave truncation bugs around the old
+//! padding. This catches shared-memory/wave truncation bugs around the previous
 //! ~41,904-token cap while keeping memory bounded (head_dim 64, 1 KV head, F32).
 
 mod common;
@@ -226,7 +226,7 @@ fn golden_select() -> GoldenResult {
 }
 
 #[test]
-#[ignore = "requires built plugin cdylib and ~200MB host RAM; run tools/v3/check_nvidia.sh"]
+#[ignore = "requires built plugin cdylib and ~200MB host RAM; run conformance with the NVIDIA plugin"]
 fn qsa_1m_context_selection_matches_cpu_golden() {
     let plugin_path = common::resolve_plugin_path();
     assert!(

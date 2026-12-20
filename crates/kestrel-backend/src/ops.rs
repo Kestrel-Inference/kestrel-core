@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-mod v15;
+mod expert_pool;
 
-pub use v15::{
+pub use expert_pool::{
     ExpertPool, ExpertPoolLayout, ExpertUpload, HostQuantKind, HostQuantMatrix,
     MoeForwardCachedArgs, MoeRouteArgs, TopkArgs,
 };

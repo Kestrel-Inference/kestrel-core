@@ -15,7 +15,7 @@ impl HybridPrefixCache {
         self.alloc_checkpoint_slot_with_tier(CheckpointTier::Endpoint)
     }
 
-    /// Allocates a free state checkpoint slot with SGLang FlashStates tier + `state_cost` eviction:
+    /// Allocates a free state checkpoint slot with host-side FlashStates tier + `state_cost` eviction:
     /// 1. Free slot;
     /// 2. Lowest-cost unpinned `Superseded` linear-parent turn (always reclaimed first);
     /// 3. For `Endpoint`: lowest-cost unpinned `Periodic` above `periodic_reserve`, then lowest-cost
@@ -164,7 +164,7 @@ impl HybridPrefixCache {
     }
 
     /// Records that `child_hash` extended `parent_hash` along a multi-turn continuation
-    /// (SGLang `--hybrid-cache-checkpoints-level 2` / Issue #20144 semantics):
+    /// (host-side `--hybrid-cache-checkpoints-level 2` / Issue #20144 semantics):
     /// - First linear extension of a non-fork unpinned `Endpoint` demotes `parent_hash` to
     ///   `CheckpointTier::Superseded` (reclaimed first under pressure, kept warm for retries).
     /// - A second distinct child or a concurrent sibling pin (`ref_count > 0`) proves
@@ -265,7 +265,7 @@ impl HybridPrefixCache {
         self.insert_checkpoint_with_meta(block_hash, token_count, state, tier, false, token_count)
     }
 
-    /// Inserts or replaces a hybrid checkpoint with full SGLang FlashStates metadata (`is_fork`
+    /// Inserts or replaces a hybrid checkpoint with full host-side FlashStates metadata (`is_fork`
     /// protection for shared-prefix split boundaries and `rebuild_tokens` for `state_cost` ranking).
     pub fn insert_checkpoint_with_meta(
         &mut self,

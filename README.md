@@ -85,7 +85,7 @@ accepted for vision-capable model packages (`vision` capability).
   `kestrel_model_plugin_query_v1` / `kestrel_model_plugin_open_v1`).
 - Extension contracts: `qwen4.ops`, `qwen4.qsa.ops`, `dflash2.ops`,
   `glimmer.ops`, `mistral5.ops`, `kestrel.vision.ops` (all version 1).
-- Version 1.0 is a clean baseline: there is no legacy ABI/version compatibility
+- Version 1.0 is the sole supported baseline: there is no old ABI/version compatibility
   code; mismatched versions fail closed with `KESTREL_ERR_UNSUPPORTED`.
 
 ## Testing

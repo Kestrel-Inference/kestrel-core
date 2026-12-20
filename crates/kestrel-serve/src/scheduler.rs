@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! SGLang-aligned waiting-queue scheduling for the synchronous V3 serve worker.
+//! Waiting-queue scheduling for the synchronous serve worker.
 //!
 //! The worker processes one engine batch to completion at a time, holding the
 //! remaining requests in a pending queue. Between batches this module decides
@@ -59,7 +59,7 @@ impl SchedulePolicy {
     }
 }
 
-/// SGLang-style admission KV watermark (`--schedule-conservativeness`).
+/// Admission KV watermark (`--schedule-conservativeness`).
 ///
 /// Reserves KV blocks proportional to the number of active decoders in the
 /// admitted batch so prompt prefill cannot consume the decode headroom and

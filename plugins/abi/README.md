@@ -5,7 +5,7 @@ The host engine talks to accelerator backends exclusively through the versioned 
 Backend ABI v1.0 requires major version 1 and minor version 0 exactly; any other major or minor
 is rejected with `KESTREL_ERR_UNSUPPORTED`. Plugins may be written in any
 language/toolchain that can export the two C entry points and fill `KestrelBackendApi`; the Rust CPU
-reference plugin lives in `crates/kestrel-backend-cpu/`.
+reference plugin lives in the separate `kestrel-backend-cpu` repository.
 
 ## Entry points
 
@@ -55,11 +55,14 @@ KestrelStatus query_extension(KestrelPlugin *plugin, const char *name,
 The caller sets `struct_size = 24`; the plugin writes at most `min(caller_size, 24)` bytes and sets
 `struct_size = 24`, exact version, plugin-lifetime vtable pointer and byte size. Unknown name/version
 returns `KESTREL_ERR_UNSUPPORTED`; null arguments or `struct_size < 24` return `KESTREL_ERR_INVALID_ARG`.
-Contract headers live with model packages:
+Contract headers live in this repository under the extension contract crates:
 
 - `crates/kestrel-model-qwen4-ext/include/kestrel_qwen4_ext_v1.h`: `qwen4.ops` v1 (48 bytes) and
   `qwen4.qsa.ops` v1 (24 bytes).
 - `crates/kestrel-model-dflash2-ext/include/kestrel_dflash2_ext_v1.h`: `dflash2.ops` v1 (32 bytes).
+- `crates/kestrel-model-glimmer-ext/include/kestrel_glimmer_ext_v1.h`: `glimmer.ops` v1 (32 bytes).
+- `crates/kestrel-model-mistral5-ext/include/kestrel_mistral5_ext_v1.h`: `mistral5.ops` v1 (80 bytes).
+- `crates/kestrel-vision-ext/include/kestrel_vision_ext_v1.h`: `kestrel.vision.ops` v1 (80 bytes).
 
 A new model can define its own extension contract crate/header and backend plugins can implement it
 without changing `kestrel_backend_v1.h` or the generic host.
@@ -93,8 +96,8 @@ in-structs are tolerated without writing trailing bytes.
 ## Host-side validation
 
 - Minimal CPU cross-check: `kestrel conformance --plugin <path-to-library-or-plugin.json>`.
-- C/C++ header layout probes: `bash tools/v3/check_abi_layout.sh`.
+- C/C++ header layout probes: `bash scripts/check_abi.sh`.
 - Minimal C99 example plugin: `plugins/abi/example/kestrel_backend_example.c`; compile and
-  export-symbol check with `bash tools/v3/check_example_plugin.sh`.
+  export-symbol check with `bash scripts/check_abi.sh`.
 - Plugin packages ship a `plugin.json` manifest whose `library` entry names the platform library
   and whose `abiMajor`/`abiMinor` exactly match this header (`abiMajor = 1`, `abiMinor = 0`).

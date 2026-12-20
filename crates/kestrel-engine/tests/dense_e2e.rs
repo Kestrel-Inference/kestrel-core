@@ -424,7 +424,7 @@ fn assert_dense_engine_matches_golden(
 }
 
 #[test]
-#[ignore = "requires built kestrel-backend-cpu cdylib; run tools/v3/check_p1.sh"]
+#[ignore = "requires built kestrel-backend-cpu cdylib; run scripts/check.sh"]
 fn dense_engine_matches_golden_and_stop_tokens() {
     assert_dense_engine_matches_golden(
         "qwen2",
@@ -434,7 +434,7 @@ fn dense_engine_matches_golden_and_stop_tokens() {
 }
 
 #[test]
-#[ignore = "requires built kestrel-backend-cpu cdylib; run tools/v3/check_p1.sh"]
+#[ignore = "requires built kestrel-backend-cpu cdylib; run scripts/check.sh"]
 fn dense_engine_with_qk_norm_matches_golden() {
     assert_dense_engine_matches_golden(
         "qwen3",
@@ -527,7 +527,7 @@ fn assert_dense_engine_prefix_cache_matches_golden(
 }
 
 #[test]
-#[ignore = "requires built kestrel-backend-cpu cdylib; run tools/v3/check_p1.sh"]
+#[ignore = "requires built kestrel-backend-cpu cdylib; run scripts/check.sh"]
 fn dense_engine_prefix_cache_matches_golden() {
     assert_dense_engine_prefix_cache_matches_golden(
         "qwen2-prefix",
@@ -537,7 +537,7 @@ fn dense_engine_prefix_cache_matches_golden() {
 }
 
 #[test]
-#[ignore = "requires built kestrel-backend-cpu cdylib; run tools/v3/check_p1.sh"]
+#[ignore = "requires built kestrel-backend-cpu cdylib; run scripts/check.sh"]
 fn pp_dense_engine_matches_golden_prefix_cache_and_streaming() {
     let plugin_path = require_plugin_path();
     let weights = golden::deterministic_weights();

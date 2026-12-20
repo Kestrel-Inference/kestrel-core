@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Pure-Rust host CPU kernels for canonical ABI v1.2 quantized matrices.
+//! Pure-Rust host CPU kernels for canonical ABI v1.0 quantized matrices.
 //!
-//! Supports the two canonical symmetric affine layouts used by the ABI v1.2
+//! Supports the two canonical symmetric affine layouts used by the ABI v1.0
 //! weight contract:
 //!
 //! - [`QuantFormat::W4Group32`]: signed 4-bit codes packed two per byte (low
@@ -29,7 +29,7 @@ pub use native::{
 /// Elements per scale group for [`QuantFormat::W4Group32`].
 pub const W4_GROUP_SIZE: usize = 32;
 
-/// Canonical quantized matrix storage formats from ABI v1.2.
+/// Canonical quantized matrix storage formats from ABI v1.0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuantFormat {
     /// Signed 4-bit codes, groups of 32 columns sharing one f16 scale.

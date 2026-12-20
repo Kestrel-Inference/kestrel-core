@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Kestrel v1.0 — Pure-Rust SGLang-style Compressed RadixAttention Prefix Tree.
+// Kestrel v1.0 — Pure-Rust Host-side Compressed RadixAttention Prefix Tree.
 //
 // Safe, arena-backed compressed RadixTree supporting:
 // - Block-aligned text (`PrefixToken::Text`) and multimodal (`PrefixToken::ImageHash`) keys
@@ -422,7 +422,7 @@ impl RadixCache {
     }
 
     /// Fast read-only O(matched_prefix_blocks) query returning contiguous matched prefix blocks
-    /// (used for SGLang LPM scheduler queue sorting).
+    /// (used for host-side LPM scheduler queue sorting).
     pub fn match_prefix_len(&self, keys: &[u64]) -> usize {
         let mut cur = ROOT_ID;
         let mut matched = 0usize;

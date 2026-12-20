@@ -9,6 +9,9 @@ mod checks_basic;
 mod checks_dflash2;
 mod checks_errors;
 mod checks_errors_ops;
+mod checks_expert_pool;
+mod checks_expert_pool_aux;
+mod checks_expert_pool_util;
 mod checks_lifecycle;
 mod checks_native_quant;
 mod checks_nvfp4;
@@ -20,20 +23,17 @@ mod checks_quant_weights;
 mod checks_qwen4;
 mod checks_qwen4_ops;
 mod checks_upload_batch;
-mod checks_v15;
-mod checks_v15_pool;
-mod checks_v15_util;
 mod checks_vision;
 mod checks_vision_validate;
 mod dtype;
 mod golden;
 mod golden_attn;
 mod golden_dflash2;
+mod golden_expert_pool;
 mod golden_native_quant;
 mod golden_qsa;
 mod golden_quant;
 mod golden_qwen4;
-mod golden_v15;
 mod golden_vision;
 mod handshake;
 mod harness;
@@ -68,7 +68,7 @@ pub const CONFORMANCE_CHECK_NAMES: &[&str] = &[
     "qsa_ops",
     "dflash2_ops",
     "vision_ops",
-    "v15_ops",
+    "expert_pool_ops",
     "native_quant",
     "expert_upload_batch",
 ];
@@ -155,8 +155,8 @@ pub fn run_conformance(plugin_path: &Path) -> Result<ConformanceReport, BackendE
     run_check("vision_ops", &mut report, || {
         checks_vision::vision_ops(&plugin, dtypes)
     });
-    run_check("v15_ops", &mut report, || {
-        checks_v15::v15_ops(&plugin, dtypes)
+    run_check("expert_pool_ops", &mut report, || {
+        checks_expert_pool::expert_pool_ops(&plugin, dtypes)
     });
     run_check("native_quant", &mut report, || {
         checks_native_quant::native_quant(&plugin, dtypes)

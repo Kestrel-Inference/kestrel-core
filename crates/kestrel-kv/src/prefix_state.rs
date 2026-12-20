@@ -227,7 +227,7 @@ impl HybridPrefixCache {
         }
     }
 
-    /// Associates `block_hash` with logical `session_id` (SGLang `--enable-session-radix-cache`
+    /// Associates `block_hash` with logical `session_id` (host-side `--enable-session-radix-cache`
     /// semantics): keeps up to the newest 2 active endpoint turns per session protected and
     /// demotes older non-fork unpinned turns in the same session to `CheckpointTier::Superseded`.
     pub fn record_session_checkpoint(&mut self, session_id: u64, block_hash: u64) {
@@ -416,7 +416,7 @@ impl HybridPrefixCache {
                 e.is_fork = true;
                 e.tier = CheckpointTier::Endpoint;
             } else if e.tier == CheckpointTier::Superseded {
-                // Retried historical turn: restore active Endpoint status so retries stay warm.
+                // Retried previous turn: restore active Endpoint status so retries stay warm.
                 e.tier = CheckpointTier::Endpoint;
             }
             e.cost_priority = clock + prefill_cost_units(e.rebuild_tokens, e.is_fork, e.hit_count);

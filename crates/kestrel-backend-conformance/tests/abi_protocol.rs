@@ -22,7 +22,7 @@ struct ExtendedCaps {
 }
 
 #[test]
-#[ignore = "requires built plugin cdylib; run tools/v3/check_p0.sh"]
+#[ignore = "requires built plugin cdylib; run kestrel conformance"]
 fn query_and_caps_struct_size_protocol() {
     let symbols = Symbols::load(&common::resolve_plugin_path());
     let query = symbols.query;
@@ -226,7 +226,7 @@ fn make_tensor_view(buffer: *mut KestrelBuffer, dtype: u32, shape: &[u64]) -> Ke
 }
 
 #[test]
-#[ignore = "requires built plugin cdylib; run tools/v3/check_p0.sh"]
+#[ignore = "requires built plugin cdylib; run kestrel conformance"]
 fn in_struct_truncation_and_extended_tolerance() {
     let symbols = Symbols::load(&common::resolve_plugin_path());
     let info = symbols.query_info();
@@ -515,8 +515,8 @@ fn assert_invalid_or_unsupported(label: &str, status: KestrelStatus) {
 }
 
 #[test]
-#[ignore = "requires built plugin cdylib; run tools/v3/check_p0.sh"]
-fn quantized_weight_views_validate_canonical_v12_layouts() {
+#[ignore = "requires built plugin cdylib; run kestrel conformance"]
+fn quantized_weight_views_validate_canonical_layouts() {
     let symbols = Symbols::load(&common::resolve_plugin_path());
     let info = symbols.query_info();
     let (plugin, api) = symbols.open_plugin(&info);

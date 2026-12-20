@@ -294,7 +294,7 @@ impl<'a> WeightView<'a> {
         Ok(self)
     }
 
-    /// Builds a canonical v1.2 INT4 group-32 symmetric block-scaled weight.
+    /// Builds a canonical v1.0 INT4 group-32 symmetric block-scaled weight.
     pub fn host_block_scaled_int4(
         shape: &[u64],
         data: &'a [u8],
@@ -311,7 +311,7 @@ impl<'a> WeightView<'a> {
         )
     }
 
-    /// Builds a canonical v1.2 INT8 symmetric per-channel weight.
+    /// Builds a canonical v1.0 INT8 symmetric per-channel weight.
     pub fn host_per_channel_int8(
         shape: &[u64],
         data: &'a [u8],
@@ -423,7 +423,7 @@ impl<'a> WeightView<'a> {
         })
     }
 
-    /// Builds a canonical v1.2 quantized weight from host or device sources.
+    /// Builds a canonical v1.0 quantized weight from host or device sources.
     pub fn quantized(
         kind: u32,
         group_size: u32,

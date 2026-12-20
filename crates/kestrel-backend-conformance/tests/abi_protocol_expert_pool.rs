@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-mod abi_protocol_v15_support;
+mod abi_protocol_expert_pool_support;
 mod common;
 
 use core::mem::{offset_of, size_of};
@@ -86,8 +86,8 @@ fn assert_invalid_or_unsupported(status: KestrelStatus, label: &str) {
 }
 
 #[test]
-#[ignore = "requires built plugin cdylib; run tools/v3/check_nvidia.sh or check_p0.sh"]
-fn tiered_expert_ops_v15_protocol() {
+#[ignore = "requires built plugin cdylib; run conformance with the NVIDIA plugin"]
+fn tiered_expert_ops_protocol() {
     let symbols = Symbols::load(&common::resolve_plugin_path());
     let info = symbols.query_info();
     assert_eq!(info.abi_minor, 0);
@@ -267,7 +267,7 @@ fn tiered_expert_ops_v15_protocol() {
         KESTREL_OK
     );
 
-    abi_protocol_v15_support::check_pool_lifecycle(
+    abi_protocol_expert_pool_support::check_pool_lifecycle(
         &api,
         context,
         stream,

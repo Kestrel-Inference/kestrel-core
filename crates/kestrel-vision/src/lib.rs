@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Pure-Rust media preprocessing for V3: image/video decoding, smart-resize grid,
+//! Pure-Rust media preprocessing for Kestrel: image/video decoding, smart-resize grid,
 //! patch packing, 3D M-RoPE positions, WAV decoding, and log-mel extraction.
 
 #![forbid(unsafe_code)]

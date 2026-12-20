@@ -7,12 +7,12 @@ use kestrel_backend_conformance::{
 };
 
 #[test]
-#[ignore = "requires built kestrel-backend-cpu cdylib; run tools/v3/check_p0.sh"]
+#[ignore = "requires built kestrel-backend-cpu cdylib; run kestrel conformance"]
 fn reference_plugin_passes_conformance() {
     let plugin_path = common::resolve_plugin_path();
     if !plugin_path.is_file() {
         panic!(
-            "built kestrel-backend-cpu cdylib not found at {}; build it with `cargo build --manifest-path crates/Cargo.toml -p kestrel-backend-cpu` or run tools/v3/check_p0.sh",
+            "built kestrel-backend-cpu cdylib not found at {}; build it with `cargo build --manifest-path crates/Cargo.toml -p kestrel-backend-cpu` or run kestrel conformance",
             plugin_path.display()
         );
     }

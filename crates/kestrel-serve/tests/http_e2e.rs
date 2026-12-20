@@ -28,7 +28,7 @@ const MAX_BATCH: usize = 4;
 const RESPONSE_BODY_LIMIT: usize = 1024 * 1024;
 
 #[test]
-#[ignore = "requires built kestrel-backend-cpu cdylib; run tools/v3/check_serve.sh"]
+#[ignore = "requires built kestrel-backend-cpu cdylib; run scripts/check.sh"]
 fn serve_http_e2e_with_real_engine_and_reference_plugin() {
     let plugin_path = resolve_plugin_path();
     assert!(
@@ -63,7 +63,7 @@ fn engine_config() -> EngineConfig {
 }
 
 #[test]
-#[ignore = "requires built kestrel-backend-cpu cdylib; run tools/v3/check_serve.sh"]
+#[ignore = "requires built kestrel-backend-cpu cdylib; run scripts/check.sh"]
 fn serve_http_e2e_two_stage_pipeline_matches_single_stage() {
     let plugin_path = resolve_plugin_path();
     assert!(

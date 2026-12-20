@@ -9,10 +9,10 @@ use kestrel_backend_abi::{
     KESTREL_QUANT_PER_CHANNEL,
 };
 
-use crate::checks_v15_pool::verify_pool_and_cached;
-use crate::checks_v15_util::{cached_with, prepare_dense, route_with};
+use crate::checks_expert_pool_aux::verify_pool_and_cached;
+use crate::checks_expert_pool_util::{cached_with, prepare_dense, route_with};
 use crate::dtype::{decode_u32, encode_u32};
-use crate::golden_v15::{dense_values, moe_route_golden, quant_matrix};
+use crate::golden_expert_pool::{dense_values, moe_route_golden, quant_matrix};
 use crate::harness::{
     allocate, allocation_bytes, alternative_float_dtype, check_f32_tolerance, check_u32_equal,
     dense_view, download_buffer, download_f32, expect_client_invalid_argument,
@@ -704,7 +704,11 @@ fn verify_validation(
     Ok(())
 }
 
-fn probe_optional_v15_ops(ctx: &Context, stream: &Stream, dtype: u32) -> Result<bool, String> {
+fn probe_optional_expert_pool_ops(
+    ctx: &Context,
+    stream: &Stream,
+    dtype: u32,
+) -> Result<bool, String> {
     let layout = ExpertPoolLayout {
         gate_up_rows: 2,
         gate_up_cols: 1,
@@ -716,7 +720,9 @@ fn probe_optional_v15_ops(ctx: &Context, stream: &Stream, dtype: u32) -> Result<
         Ok(pool) => pool,
         Err(error) if is_unsupported_error(&error) => return Ok(false),
         Err(error) => {
-            return Err(format!("v15 probe expert_pool_create failed: {error}"));
+            return Err(format!(
+                "expert_pool probe expert_pool_create failed: {error}"
+            ));
         }
     };
     let router = prepare_dense(ctx, dtype, 1, 1, &[1.0])?;
@@ -737,7 +743,7 @@ fn probe_optional_v15_ops(ctx: &Context, stream: &Stream, dtype: u32) -> Result<
     ) {
         Ok(()) => {}
         Err(error) if is_unsupported_error(&error) => return Ok(false),
-        Err(error) => return Err(format!("v15 probe moe_route failed: {error}")),
+        Err(error) => return Err(format!("expert_pool probe moe_route failed: {error}")),
     }
     let out_buffer = allocate(ctx, allocation_bytes(&[0, 1], dtype)?)?;
     let slots_buffer = upload_bytes(ctx, stream, &encode_u32(&[u32::MAX]))?;
@@ -761,12 +767,16 @@ fn probe_optional_v15_ops(ctx: &Context, stream: &Stream, dtype: u32) -> Result<
     ) {
         Ok(()) => {}
         Err(error) if is_unsupported_error(&error) => return Ok(false),
-        Err(error) => return Err(format!("v15 probe moe_forward_cached failed: {error}")),
+        Err(error) => {
+            return Err(format!(
+                "expert_pool probe moe_forward_cached failed: {error}"
+            ));
+        }
     }
     Ok(true)
 }
 
-pub(crate) fn v15_ops(plugin: &Plugin, dtypes: &[u32]) -> Result<String, String> {
+pub(crate) fn expert_pool_ops(plugin: &Plugin, dtypes: &[u32]) -> Result<String, String> {
     let caps = plugin
         .device_caps(0)
         .map_err(|error| format!("device_caps(0) failed: {error}"))?;
@@ -774,7 +784,7 @@ pub(crate) fn v15_ops(plugin: &Plugin, dtypes: &[u32]) -> Result<String, String>
         || !caps.supports_quant(KESTREL_QUANT_PER_CHANNEL)
     {
         return Ok(skipped_detail(
-            "device 0 quant_mask lacks canonical W4/W8 support required by v15_ops",
+            "device 0 quant_mask lacks canonical W4/W8 support required by expert_pool_ops",
         ));
     }
     let dtype = dtypes
@@ -782,7 +792,7 @@ pub(crate) fn v15_ops(plugin: &Plugin, dtypes: &[u32]) -> Result<String, String>
         .copied()
         .ok_or_else(|| String::from("no supported test dtype"))?;
     let (context, stream) = open_session(plugin)?;
-    if !probe_optional_v15_ops(&context, &stream, dtype)? {
+    if !probe_optional_expert_pool_ops(&context, &stream, dtype)? {
         return Ok(skipped_detail(
             "optional moe/pool core op pointers are unavailable",
         ));

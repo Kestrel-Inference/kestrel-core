@@ -135,8 +135,8 @@ fn silu_args(input: *mut KestrelBuffer, out: *mut KestrelBuffer) -> KestrelSiluM
 }
 
 #[test]
-#[ignore = "requires built plugin cdylib; run tools/v3/check_p0.sh"]
-fn graph_capture_replay_v21_protocol() {
+#[ignore = "requires built plugin cdylib; run kestrel conformance"]
+fn graph_capture_replay_protocol() {
     let symbols = Symbols::load(&common::resolve_plugin_path());
     let info = symbols.query_info();
     assert_eq!(info.abi_major, 1);

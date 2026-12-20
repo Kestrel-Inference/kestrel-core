@@ -287,7 +287,7 @@ mod tests {
     use crate::tokenizer::test_fixture::TestModelDir;
 
     #[test]
-    fn serve_config_new_sets_v3_defaults_and_single_stage_backend() {
+    fn serve_config_new_sets_kestrel_defaults_and_single_stage_backend() {
         let config = ServeConfig::new("plugin.dll", "model-dir", "qwen2.5-0.5b");
         assert_eq!(
             config.stage_backends,

@@ -92,7 +92,7 @@ pub(crate) fn quant_weights(plugin: &Plugin, dtypes: &[u32]) -> Result<String, S
         ""
     };
     Ok(format!(
-        "canonical v1.2 {} prepare/gemm(alpha+beta+bias)+embedding + device sources + invalid quant views rejected{qwen4_detail}; {detail}",
+        "canonical v1.0 {} prepare/gemm(alpha+beta+bias)+embedding + device sources + invalid quant views rejected{qwen4_detail}; {detail}",
         formats.join(" + ")
     ))
 }

@@ -3,9 +3,9 @@
 use kestrel_backend::{Context, ExpertPoolLayout, HostQuantKind, HostQuantMatrix, Stream};
 use kestrel_backend_abi::{KESTREL_DTYPE_F32, KESTREL_DTYPE_UINT32};
 
-use crate::checks_v15_util::{abi_quant_kind, cached_with, prepare_dense, route_with};
+use crate::checks_expert_pool_util::{abi_quant_kind, cached_with, prepare_dense, route_with};
 use crate::dtype::{decode_u32, encode_u32};
-use crate::golden_v15::{
+use crate::golden_expert_pool::{
     QuantMatrix, SharedGolden, dense_values, moe_forward_cached_golden, moe_route_golden,
     quant_matrix,
 };

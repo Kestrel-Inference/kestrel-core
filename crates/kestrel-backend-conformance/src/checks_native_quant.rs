@@ -12,11 +12,11 @@ use kestrel_backend_abi::{
     KESTREL_QUANT_PER_TENSOR, KestrelQuantSchema,
 };
 
-use crate::checks_v15_util::cached_with;
+use crate::checks_expert_pool_util::cached_with;
 use crate::dtype::encode_u32;
 use crate::golden::{self, GemmGolden};
+use crate::golden_expert_pool::{SharedGolden, dense_values, moe_forward_cached_golden};
 use crate::golden_native_quant::{self, REPRESENTATIVE_KINDS, kind_label};
-use crate::golden_v15::{SharedGolden, dense_values, moe_forward_cached_golden};
 use crate::harness::{
     allocate, allocation_bytes, compare_close, dense_view, download_f32,
     expect_client_invalid_argument, expect_unsupported_status, open_session, representable_values,

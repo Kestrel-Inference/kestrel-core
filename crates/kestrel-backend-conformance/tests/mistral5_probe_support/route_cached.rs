@@ -291,7 +291,7 @@ fn run_cached_case(b: &Backend, kind: u32, missing_slot: bool) -> Vec<f32> {
 }
 
 #[test]
-#[ignore = "requires built plugin cdylib; run tools/v3/check_nvidia.sh"]
+#[ignore = "requires built plugin cdylib; run conformance with the NVIDIA plugin"]
 fn mistral5_route_cached_gpu_probe_matches_reference() {
     let Some((target, reference)) = open_pair() else {
         eprintln!("skipping route/cached GPU probe: plugin not built");

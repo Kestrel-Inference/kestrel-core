@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Kestrel v1.0 — L2 Pinned CPU RAM HiCache (SGLang HiCache architecture, pure safe Rust).
+// Kestrel v1.0 — L2 Pinned CPU RAM HiCache (host-side HiCache architecture, pure safe Rust).
 //
 // Extends L1 GPU VRAM RadixCache capacity 5x-10x into bounded host RAM (zero VRAM overhead),
 // preserving both evicted KV blocks and matching hybrid state boundary snapshot payloads with

@@ -139,7 +139,7 @@ impl RadixCache {
         true
     }
 
-    /// Detaches a state checkpoint at `block_hash` and executes SGLang FlashStates **Unit Eviction**:
+    /// Detaches a state checkpoint at `block_hash` and executes host-side FlashStates **Unit Eviction**:
     /// - When `requires_state_component` is active and the anchor sits on an unpinned leaf,
     ///   immediately reclaims all exclusive trailing KV blocks back to the nearest surviving live
     ///   state anchor, branch junction, or pinned ancestor (walking up empty orphan parents).

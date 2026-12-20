@@ -186,7 +186,7 @@ fn request(media: Vec<ModelMediaItem>) -> ModelGenerateRequest {
 }
 
 #[test]
-fn generate_forwards_v1_4_media_items_to_ffi() {
+fn generate_forwards_media_items_to_ffi() {
     let _guard = lock_capture();
     *CAPTURED.lock().unwrap_or_else(PoisonError::into_inner) = None;
     let mut engine = make_engine();

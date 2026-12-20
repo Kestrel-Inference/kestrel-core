@@ -448,7 +448,7 @@ unsafe extern "C" fn capturing_engine_create(
 }
 
 #[test]
-fn create_engine_sends_v1_2_size_and_serialized_options() {
+fn create_engine_sends_current_size_and_serialized_options() {
     let mut api = KestrelModelApi::new();
     api.engine_create = Some(capturing_engine_create);
     let package =
@@ -483,7 +483,7 @@ fn create_engine_sends_v1_2_size_and_serialized_options() {
     drop(engine);
 }
 
-unsafe extern "C" fn verify_v1_1_arrays_generate(
+unsafe extern "C" fn verify_session_arrays_generate(
     _engine: *mut KestrelModelEngine,
     args: *const KestrelModelBatchArgs,
 ) -> KestrelStatus {
@@ -534,9 +534,9 @@ unsafe extern "C" fn verify_absent_arrays_generate(
 }
 
 #[test]
-fn generate_forwards_v1_1_session_ids_and_thinking_budget() {
+fn generate_forwards_session_ids_and_thinking_budget() {
     let mut api = KestrelModelApi::new();
-    api.engine_generate = Some(verify_v1_1_arrays_generate);
+    api.engine_generate = Some(verify_session_arrays_generate);
     let mut engine = make_engine(api);
     let mut first = request(vec![1], 1, Vec::new());
     first.session_id = 7;
@@ -624,7 +624,7 @@ fn stats_requires_engine_stats_entry() {
 }
 
 #[test]
-fn stats_maps_v1_2_fields_and_tolerates_larger_callee_struct() {
+fn stats_maps_current_fields_and_tolerates_larger_callee_struct() {
     let mut api = KestrelModelApi::new();
     api.engine_stats = Some(fake_engine_stats);
     let engine = make_engine(api);

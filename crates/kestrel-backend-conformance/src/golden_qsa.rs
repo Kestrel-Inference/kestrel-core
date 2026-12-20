@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! CPU golden reference for the v1.3 QSA indexer and sparse paged attention.
+//! CPU golden reference for the QSA indexer and sparse paged attention.
 
 pub(crate) struct IndexerGeometry {
     pub(crate) num_heads: usize,

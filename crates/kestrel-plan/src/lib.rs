@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Generic `DeviceCaps`-driven execution planner for the V3 engine.
+//! Generic `DeviceCaps`-driven execution planner for the Kestrel engine.
 
 use kestrel_backend::DeviceCaps;
 use kestrel_backend_abi::{KESTREL_DTYPE_BF16, KESTREL_DTYPE_F16, KESTREL_DTYPE_F32};

@@ -30,7 +30,7 @@ fn raw_table(plugin: &kestrel_backend::Plugin) -> KestrelGlimmerExtensionV1 {
 }
 
 #[test]
-#[ignore = "requires built plugin cdylib; run tools/v3/check_nvidia.sh"]
+#[ignore = "requires built plugin cdylib; run conformance with the NVIDIA plugin"]
 fn glimmer_extension_raw_validation_paths() {
     let Some(backend) = open_target() else {
         eprintln!("skipping glimmer_extension_raw_validation_paths: plugin not built");

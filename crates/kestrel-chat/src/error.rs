@@ -4,7 +4,7 @@
 
 /// Errors raised while loading model assets or rendering prompts.
 ///
-/// Display text matches the legacy serve error rendering so callers that
+/// Display text matches the previous serve error rendering so callers that
 /// surface `{error}` verbatim keep identical API messages.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ChatError {
@@ -45,7 +45,7 @@ mod tests {
     use super::ChatError;
 
     #[test]
-    fn display_matches_legacy_serve_messages() {
+    fn display_matches_serve_messages() {
         assert_eq!(
             ChatError::Tokenizer("missing tokenizer".to_string()).to_string(),
             "tokenizer error: missing tokenizer"

@@ -24,7 +24,7 @@ versioned C ABIs:
 - Model Package ABI v1.0: major 1, minor 0, 128-byte / 14-entry vtable
   (engine create/generate/destroy/stats + protocol create/destroy/model_info/
   tokenize/detokenize/chat_render + output parser create/destroy/push).
-- No legacy ABI/version compatibility branches exist. Any version or size
+- Old ABI/version compatibility branches do not exist. Any version or size
   mismatch fails closed with `KESTREL_ERR_UNSUPPORTED` or
   `KESTREL_ERR_INVALID_ARG`. Plugin/package manifests declare `abiMajor=1`,
   `abiMinor=0`, `pluginVersion`/`packageVersion` at release 1.0.0.

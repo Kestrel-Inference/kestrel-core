@@ -632,7 +632,7 @@ fn run_moe_case(b: &Backend, spec: MoeSpec) -> Vec<f32> {
     read_f32(ctx, stream, &out, tokens * h, dtype)
 }
 #[test]
-#[ignore = "requires built plugin cdylib; run tools/v3/check_nvidia.sh"]
+#[ignore = "requires built plugin cdylib; run conformance with the NVIDIA plugin"]
 fn mistral5_extension_gpu_probe_matches_reference() {
     let Some((target, reference)) = open_pair() else {
         eprintln!("skipping mistral5_extension_gpu_probe_matches_reference: plugin not built");

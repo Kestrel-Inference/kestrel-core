@@ -253,7 +253,7 @@ fn sparse_checkpoint_policy_plans_split_replay_and_grid_aligned_boundaries() {
     );
 
     // 1-block split stubs past `cached_tokens` (`< 2 * block_size`) are suppressed to avoid
-    // spurious M=16 decode-path chops (`RSI-0060`, `RSI-0012`), while >= 2-block splits and the
+    // spurious M=16 decode-path chops (`RSI-0060`, `split-boundary cold-miss case`), while >= 2-block splits and the
     // prompt's own replay endpoint are preserved.
     assert_eq!(policy.plan_boundaries(1077, 16, 1008, &[1024]), vec![1072]);
     assert_eq!(policy.plan_boundaries(54, 16, 0, &[16]), vec![48]);

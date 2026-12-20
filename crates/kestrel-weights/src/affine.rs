@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Canonical symmetric affine quantization used by the ABI v1.2 weight
+//! Canonical symmetric affine quantization used by the ABI v1.0 weight
 //! contract: INT4 block-scaled (group size 32) and INT8 per-channel.
 
 use crate::WeightError;
