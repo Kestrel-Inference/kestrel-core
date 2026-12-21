@@ -4,6 +4,8 @@
 
 ## 在 Mac 上接续
 
+开工前先读[核心工程约定](../AGENTS.md)中的「Java 式分层与 Rust 代码组织」，再读待修改仓的 `AGENTS.md`。清理 lint 时按职责整理目录和调用链，保留数值与跨仓回归测试。
+
 准备 Git、Rustup、Bash、ripgrep 和 Xcode Command Line Tools。核心仓的 `rust-toolchain.toml` 锁定 Rust 1.99.1、rustfmt 和 Clippy。下面从已克隆的 `kestrel-core` 根目录执行，已有的同级仓请先确认位于 `main` 并快进更新。
 
 ```bash
