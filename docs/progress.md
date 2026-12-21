@@ -122,3 +122,41 @@ bash scripts/linked.sh ../kestrel-model-qwen38 test
 - 36 个 C++ 和 CUDA 文件通过 Clang-Tidy。CPU 和 NVIDIA 插件各通过 23 项一致性检查。
 - GTX 1650 4 GiB、Mini Qwen4 MoE 160M 的 15 项 GPU 回归通过，覆盖 DFlash2、前缀、分层、KV 量化及回滚。组合测试中专家显存缓存为 0，KV 内存缓存为 1 MiB，发生 54 次写页和 21 次读页。第二轮复用 18 个前缀 token，7 个草稿候选与常驻基准一致。
 - 当时尚未验证 macOS。新机器首次运行时先核对工具链和本地依赖解析。权重、缓存与构建物留在仓外。
+
+## Qwen4 35B-A3B NVFP4 单卡优化进度（2026-12-21 暂停点）
+
+本轮目标是在 RTX 5060 Ti 16 GiB（PCIe Gen3 x8，实测 H2D 约 7 GB/s）上，把 Qwen4 NVFP4 的速度推进到接近 Basalt/Magnitude 同口径目标。参考面板目标：Qwen4 的 16K Prefill 9,896.7 / 64K Prefill 10,554 / Decode 395 tok/s；“3.0 ×8”为 7,752.7 / 8,249.8 / 295.5。当前尚未达到该目标，下面记录已完成成果、实测数据、阻塞和未落地的优化计划。
+
+### 已提交代码
+
+- `kestrel-backend-nvidia` `a660390`：Qwen4 decode/prefill 内核优化（共享激活分 bank 或 LUT、直接全局激活读取、HC 融合 epilogue/down+inject、split-K 小 batch GEMV、QSA 全选快速路径与 512 线程块、路由选择单遍 float softmax、BF16/FP16 W4 MMA prefill GEMM 等）。
+- `kestrel-backend-nvidia` `3522ba1`：所有计算 dtype 的小批量（m=2..8）权重驻留 W4 GEMV；DFlash 目标验证的 F32 投影明显受益。该提交前 NVIDIA 一致性 23/23 通过，fast49 输出连贯。
+- `kestrel-model-qwen4` `b88d6b9`：expert offload、prefix state、decode 路径及 DFlash 自动跳过等优化；本地 guardrails 通过。
+
+### 最新实测
+
+- 非投机配置 fast40（denseQuant=w4、prefillChunkTokens=2048、disableVision=true、disableDflash2=true、vramReserveBytes=0、BF16）：1401 token 提示 TTFT 4.28047 s（约 327 tok/s），decode 64.56 tok/s，p50 13.928 ms/token，输出 93 token 且语义连贯；热续轮匹配前缀 1488/1530 token，TTFT 0.4986 s，decode 61.83 tok/s。相比最初约 23 tok/s prefill、7.23 tok/s decode，约提升 14 倍 / 9 倍，但距离面板目标仍有明显差距。
+- DFlash2 W4 + 默认 vramReserve512 的 fast49：TTFT 4.3459 s，decode 3.6616 s / 93 token = 25.13 tok/s；32 轮，提出 171，接受 62（约 36%/token，平均 1.94 token/轮），验证 203 行，裁剪 109；专家命中 51,768，未命中/上传 11,292（19.98 GB），驻留 6,125/6,125 槽。输出连贯，但当前 DFlash 比非投机慢（25.13 vs 64.56 tok/s），暂不能作为最终配置。
+- fast50（DFlash，default reserve，profile=stages）与 fast49 接近：TTFT 4.359 s，decode 3.728 s / 24.68 tok/s，spec 统计一致（32/171/62/203/109）。stage 汇总：decode 侧 moe 46.99 ms（forward 26.66、install 10.14、route 4.98、select 2.76、publish 2.01），HC 前/后 24.93 ms，attention_indexed 19.14 ms，attention_linear 24.00 ms，attn_core 12.62 ms，gdn_proj 13.76 ms，moe_hc_pre 11.16 ms；prefill 侧 moe 4.56 s（其中 install 3.08 s、forward 1.38 s）、indexed attention 0.759 s、linear attention 0.528 s、PLE/HC pre 约 1.0 s。说明冷启动主要受 PCIe 专家上传（约 7 GB/s 上限）限制，稳态 decode 主要受热路径同步/启动、MoE 与 attention/offload 开销影响。
+
+### 已定位但尚未落地的优化点
+
+1. **DFlash 回滚快照过大（高优先）**：`qwen4/rollback.rs` 的 `snapshot_state_slot` / `restore_state_slot` 每轮复制整个 1M 上下文的 indexer pooled 状态（10 个 QSA 层 × 约 64 MiB ≈ 640 MiB，每次快照/恢复各一次），且两处均主动 `stream.sync()`。短上下文实际有效 pooled 仅约 0.9 MiB。应仿照 prefix state 的 `copy_state_slot_limited`，按当前序列 token 数只复制有效 pooled 前缀，并去掉不必要的流同步（D2D 拷贝同流有序即可）。
+2. **DFlash top-k 内核过慢**：`kernels_dflash2.cu::topk_kernel` 对 k=16 做 16 遍全词表扫描，约 2.38 ms/轮；需改为每个 block/每行局部 top-k + 归并的精确实现，并保持 NaN/相等值按更小索引优先的确定性。
+3. **DFlash draft attention 慢**：`dflash2_attention_kernel` 每个 (token,q_head) 一个 warp 独立扫描窗口，8 个 GQA head 重复读取 K/V，约 1.1 ms/层 ×5 层/轮；需按 kv head 共享 K/V、按 key 分片并行并归并 online softmax。
+4. **DFlash 热路径同步**：`run_dflash2_attention` 每层都 D2H 下载 positions 并同步来校验连续性（5 次/轮）；`run_dflash2_selector` 在 selector kernel 前下载 candidates/uniforms 并同步；`read_proposal` 结束时也有一次同步。需在不破坏非法输入错误契约的前提下移除可避免的同步。
+5. **Expert offload 逐层 slot 上传同步**：`upload_slots` 每层编码全部 256 个 u32 并 `copy_h2d`，后端 `copy_h2d` 内含 `cudaStreamSynchronize`，约 40 次/ token；decode 实际仅约 7.5 次专家未命中/token（约 0.19 次/层）。应改为每层持久 slot 设备缓冲、只在该层被选专家对应的槽映射变化（未命中安装/驱逐）时上传，并处理其他层驱逐造成的失效。
+6. **Dense/prefill 余量**：prefill 冷启动 15.7 GB 专家上传在 7 GB/s 下物理约 2.2 s，fast40 TTFT 4.28 s 中 upload/install 约 3.08 s、MoE forward 1.38 s，仍有重叠/缓存策略与计算优化空间；稳态 decode 的 lm_head（词表 248k W4 约 0.8 ms）、采样回读、逐层同步、QSA/indexer、HC 等还可继续压。
+7. **DFlash 接受率**：当前约 36%/proposal（平均 1.94 token/轮）。已核对 tap 层号约定：上游 SGLang/SpecForge 抓取 `target_layer_ids` 层输出并按 HF hidden_states 偏移 +1 映射，本实现 `draft_tap_layers` 的 +1 符合该约定；仍待逐层数值对照确认是否还有语义误差。
+8. **显存/槽位**：`indexer pooled` 弹性状态 10 层合计约 640 MiB 常驻显存，是可用专家槽仅约 6,125–6,838（总 10,240）的主要限制之一；vramReserveBytes=0 可多放槽但 DFlash 验证时会 OOM。可评估按实际上下文裁剪/分层状态以释放槽位给 DFlash。
+
+### 当前工作树与环境状态
+
+- 本地三个相关仓在提交后为干净状态：`kestrel-backend-nvidia` 在 `3522ba1`，`kestrel-model-qwen4` 在 `b88d6b9`，`kestrel-core` 仅新增本节进度记录。
+- 远端 GPU 主机 `milo@192.168.1.36`：为做 stages 剖析曾停止 fast49 服务并启动 qserve.fast50；记录时 fast50 已停止，当前无 `kestrel-next` 服务在运行。
+- 远端构建物：`~/qbuild/nvidia/build/` 为 fast48 构建（含小批量 GEMV 改动，对应 HEAD `3522ba1` 需最终重建确认）；`~/qbuild/target/release/libkestrel_model_qwen4.so` 时间戳早于本地 `b88d6b9` 的 probe 重构，最终提交前需重新构建并复跑一致性/基准。qserve.fast49/fast50 使用单独拷贝的 `libkestrel_model_qwen4.so`。
+- 面板 `/Users/milo/.codex/visualizations/2026/12/21/01a296d3-0600-78c0-a6e9-f469a32c7b92` 的 `summary.json` 仍是旧历史数据，未更新到本轮 fast40/fast49；`live.mjs 58387` 未运行。
+
+### 子代理故障（阻塞并行工作）
+
+- 本轮多次尝试启动子代理均失败：`Cannot start subagent: Model unavailable / 模型不存在或不可用 [reason=model-not-found; selection=magpie/tokenboo/deepseek-v4.1-flash-1017-free]`。即使会话主模型已切到 `magpie/tokenboo/deepseek-v4.1-flash-1214[-flex]`、主模型改为“跟随主模型”，当前 ZCode 进程仍向子代理请求旧的 `...flash-1017-free`。本地 `~/.zcode/v2/provider_config.json` 已只剩 `1214`/`1214-flex`，说明是当前会话进程缓存/绑定未刷新，需重启 ZCode 会话或应用后重新尝试。所有并行子代理任务因此改由主代理串行推进。
