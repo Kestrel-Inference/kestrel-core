@@ -105,7 +105,7 @@ impl DraftConfig {
             })?);
         }
         if let Some(num_target_layers) = dflash.num_target_layers
-            && num_target_layers as usize != target_layer_ids.len()
+            && to_usize(num_target_layers, "num_target_layers")? != target_layer_ids.len()
         {
             return Err(DraftError::Config(format!(
                 "num_target_layers {num_target_layers} does not match target_layer_ids length {}",
@@ -211,7 +211,7 @@ impl DraftConfig {
                 self.selector_top_k, self.vocab_size
             )));
         }
-        if self.mask_token_id < 0 || self.mask_token_id as usize >= self.vocab_size {
+        if !usize::try_from(self.mask_token_id).is_ok_and(|id| id < self.vocab_size) {
             return Err(DraftError::Config(format!(
                 "mask_token_id {} is outside vocab_size {}",
                 self.mask_token_id, self.vocab_size

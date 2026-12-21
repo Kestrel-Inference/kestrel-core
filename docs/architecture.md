@@ -20,13 +20,20 @@ versioned C ABIs:
 - `kestrel-core` (this repo): pure-Rust host crates, CLI, OpenAI-compatible
   HTTP/SSE server, ABI contracts (`kestrel_backend_v1.h`,
   `kestrel_model_v1.h`), extension interface crates, generic planning, weights,
-  quant/storage/KV, vision preprocessing, DFlash2 reference, and conformance.
+  quant/storage/KV, vision preprocessing, the DFlash2 runtime and reference
+  implementation, and conformance.
 - `kestrel-backend-cpu` and `kestrel-backend-<vendor>`: loadable backend plugins
   implementing `kestrel_plugin_query_v1` / `kestrel_plugin_open_v1`.
 - `kestrel-model-<family>`: loadable model packages implementing
   `kestrel_model_plugin_query_v1` / `kestrel_model_plugin_open_v1` and owning
   tokenizer/chat/template/output parsing, model weights/forward/state and
   engine loops.
+
+`kestrel-dflash2` owns draft weight preparation, workspace sizing, context
+projection, ring KV and proposal selection. Each pass uses a single device
+context, stream, row count and slot offset. A model package maps target layers
+to taps and owns verification, rollback and prefix snapshots. It resolves draft
+options before estimating memory and uses the same options when loading.
 
 ## Contracts (v1.0, strict)
 

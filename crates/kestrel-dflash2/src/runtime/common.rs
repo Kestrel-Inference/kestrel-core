@@ -153,193 +153,151 @@ pub(crate) fn view_at<'a>(
     TensorView::dense_at(buffer, dtype, shape, byte_offset).map_err(backend_error)
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-)]
-pub(crate) fn embedding_lookup(
-    ctx: &Context,
-    stream: &Stream,
-    dtype: u32,
-    weight: &PreparedWeight,
-    token_ids: TensorView<'_>,
-    out: &Buffer,
-    rows: u64,
-    hidden: u64,
-) -> Result<(), DraftRuntimeError> {
-    let out = view(out, dtype, &[rows, hidden])?;
-    ctx.embedding_lookup(
-        stream,
-        &EmbeddingArgs {
+pub(super) struct DraftPass<'a> {
+    pub(super) ctx: &'a Context,
+    pub(super) stream: &'a Stream,
+    pub(super) draft: &'a super::DraftRuntime,
+    pub(super) rows: u64,
+    pub(super) ring_offset: u64,
+}
+
+impl DraftPass<'_> {
+    pub(super) fn embed(&self, weight: &PreparedWeight) -> Result<(), DraftRuntimeError> {
+        let ws = &self.draft.workspace;
+        let token_ids = ws.token_ids_view(self.rows)?;
+        let out = view(
+            &ws.hidden_a,
+            self.draft.compute_dtype,
+            &[self.rows, self.draft.config.hidden_size as u64],
+        )?;
+        self.ctx
+            .embedding_lookup(
+                self.stream,
+                &EmbeddingArgs {
+                    weight,
+                    token_ids,
+                    out,
+                },
+            )
+            .map_err(backend_error)
+    }
+
+    pub(super) fn gemm_view(
+        &self,
+        input: TensorView<'_>,
+        weight: &PreparedWeight,
+        out: &Buffer,
+        shape: [u64; 2],
+        beta: f32,
+    ) -> Result<(), DraftRuntimeError> {
+        let c = view(out, self.draft.compute_dtype, &shape)?;
+        let args = GemmArgs {
+            a: input,
             weight,
-            token_ids,
-            out,
-        },
-    )
-    .map_err(backend_error)
-}
+            c,
+            bias: None,
+            alpha: 1.0,
+            beta,
+        };
+        self.ctx.gemm(self.stream, &args).map_err(backend_error)
+    }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-)]
-pub(crate) fn gemm_view(
-    ctx: &Context,
-    stream: &Stream,
-    dtype: u32,
-    input: TensorView<'_>,
-    weight: &PreparedWeight,
-    out: &Buffer,
-    rows: u64,
-    _input_width: u64,
-    output_width: u64,
-    beta: f32,
-) -> Result<(), DraftRuntimeError> {
-    let c = view(out, dtype, &[rows, output_width])?;
-    let args = GemmArgs {
-        a: input,
-        weight,
-        c,
-        bias: None,
-        alpha: 1.0,
-        beta,
-    };
-    ctx.gemm(stream, &args).map_err(backend_error)
-}
+    pub(super) fn gemm(
+        &self,
+        input: &Buffer,
+        weight: &PreparedWeight,
+        out: &Buffer,
+        input_width: u64,
+        output_width: u64,
+    ) -> Result<(), DraftRuntimeError> {
+        let input = view(input, self.draft.compute_dtype, &[self.rows, input_width])?;
+        self.gemm_view(input, weight, out, [self.rows, output_width], 0.0)
+    }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-)]
-pub(crate) fn gemm_buffer(
-    ctx: &Context,
-    stream: &Stream,
-    dtype: u32,
-    input: &Buffer,
-    weight: &PreparedWeight,
-    out: &Buffer,
-    rows: u64,
-    input_width: u64,
-    output_width: u64,
-    beta: f32,
-) -> Result<(), DraftRuntimeError> {
-    let input_view = view(input, dtype, &[rows, input_width])?;
-    gemm_view(
-        ctx,
-        stream,
-        dtype,
-        input_view,
-        weight,
-        out,
-        rows,
-        input_width,
-        output_width,
-        beta,
-    )
-}
+    pub(super) fn rms_norm(
+        &self,
+        input: &Buffer,
+        weight: &Buffer,
+        out: &Buffer,
+        shape: [u64; 2],
+    ) -> Result<(), DraftRuntimeError> {
+        let dtype = self.draft.compute_dtype;
+        let [rows, hidden] = shape;
+        let input_view = view(input, dtype, &[rows, hidden])?;
+        let weight_view = view(weight, dtype, &[hidden])?;
+        let out_view = view(out, dtype, &[rows, hidden])?;
+        self.ctx
+            .rms_norm(
+                self.stream,
+                &RmsNormArgs {
+                    input: input_view,
+                    weight: weight_view,
+                    out: out_view,
+                    eps: self.draft.config.rms_norm_eps,
+                },
+            )
+            .map_err(backend_error)
+    }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-)]
-pub(crate) fn rms_norm_buffers(
-    ctx: &Context,
-    stream: &Stream,
-    dtype: u32,
-    input: &Buffer,
-    weight: &Buffer,
-    out: &Buffer,
-    rows: u64,
-    hidden: u64,
-    eps: f32,
-) -> Result<(), DraftRuntimeError> {
-    let input_view = view(input, dtype, &[rows, hidden])?;
-    let weight_view = view(weight, dtype, &[hidden])?;
-    let out_view = view(out, dtype, &[rows, hidden])?;
-    ctx.rms_norm(
-        stream,
-        &RmsNormArgs {
-            input: input_view,
-            weight: weight_view,
-            out: out_view,
-            eps,
-        },
-    )
-    .map_err(backend_error)
-}
+    pub(super) fn rotate(&self, q: &Buffer, k: &Buffer) -> Result<(), DraftRuntimeError> {
+        let ws = &self.draft.workspace;
+        let config = &self.draft.config;
+        let dtype = self.draft.compute_dtype;
+        let tokens = self.rows;
+        let num_q_heads = config.num_attention_heads as u64;
+        let num_kv_heads = config.num_key_value_heads as u64;
+        let head_dim = config.head_dim as u64;
+        let q_view = view(q, dtype, &[tokens, num_q_heads, head_dim])?;
+        let k_view = view(k, dtype, &[tokens, num_kv_heads, head_dim])?;
+        let rope_args = RopeArgs {
+            q: q_view,
+            k: Some(k_view),
+            positions: ws.positions_view(tokens)?,
+            cos_sin_cache: view(
+                &ws.rope_cache,
+                KESTREL_DTYPE_F32,
+                &[self.draft.rope_max_positions as u64, head_dim],
+            )?,
+            rotary_dim: to_u32(head_dim, "rotary_dim")?,
+            interleaved: false,
+        };
+        self.ctx
+            .rope(self.stream, &rope_args)
+            .map_err(backend_error)
+    }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-)]
-pub(crate) fn rope_in_place(
-    ctx: &Context,
-    stream: &Stream,
-    dtype: u32,
-    q: &Buffer,
-    k: Option<&Buffer>,
-    positions: TensorView<'_>,
-    rope_cache: &Buffer,
-    rope_max_positions: usize,
-    tokens: u64,
-    num_q_heads: u64,
-    num_kv_heads: u64,
-    head_dim: u64,
-) -> Result<(), DraftRuntimeError> {
-    let q_view = view(q, dtype, &[tokens, num_q_heads, head_dim])?;
-    let k_view = match k {
-        Some(k) => Some(view(k, dtype, &[tokens, num_kv_heads, head_dim])?),
-        None => None,
-    };
-    let rope_args = RopeArgs {
-        q: q_view,
-        k: k_view,
-        positions,
-        cos_sin_cache: view(
-            rope_cache,
-            KESTREL_DTYPE_F32,
-            &[rope_max_positions as u64, head_dim],
-        )?,
-        rotary_dim: to_u32(head_dim, "rotary_dim")?,
-        interleaved: false,
-    };
-    ctx.rope(stream, &rope_args).map_err(backend_error)
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-)]
-pub(crate) fn write_ring(
-    ctx: &Context,
-    stream: &Stream,
-    dtype: u32,
-    ring: &RingKv,
-    ring_offset: u64,
-    k: &Buffer,
-    v: &Buffer,
-    slot_mapping: TensorView<'_>,
-    tokens: u64,
-    ring_size: u64,
-    kv_heads: u64,
-    head_dim: u64,
-) -> Result<(), DraftRuntimeError> {
-    let args = KvCacheWriteArgs {
-        k_cache: view_at(
-            &ring.k,
-            dtype,
-            &[1, ring_size, kv_heads, head_dim],
-            ring_offset,
-        )?,
-        v_cache: view_at(
-            &ring.v,
-            dtype,
-            &[1, ring_size, kv_heads, head_dim],
-            ring_offset,
-        )?,
-        k: view(k, dtype, &[tokens, kv_heads, head_dim])?,
-        v: view(v, dtype, &[tokens, kv_heads, head_dim])?,
-        slot_mapping,
-    };
-    ctx.kv_cache_write(stream, &args).map_err(backend_error)
+    pub(super) fn write_ring(
+        &self,
+        ring: &RingKv,
+        k: &Buffer,
+        v: &Buffer,
+    ) -> Result<(), DraftRuntimeError> {
+        let config = &self.draft.config;
+        let dtype = self.draft.compute_dtype;
+        let tokens = self.rows;
+        let kv_heads = config.num_key_value_heads as u64;
+        let head_dim = config.head_dim as u64;
+        let ring_size = self.draft.ring_size as u64;
+        let ring_offset = self.ring_offset;
+        let args = KvCacheWriteArgs {
+            k_cache: view_at(
+                &ring.k,
+                dtype,
+                &[1, ring_size, kv_heads, head_dim],
+                ring_offset,
+            )?,
+            v_cache: view_at(
+                &ring.v,
+                dtype,
+                &[1, ring_size, kv_heads, head_dim],
+                ring_offset,
+            )?,
+            k: view(k, dtype, &[tokens, kv_heads, head_dim])?,
+            v: view(v, dtype, &[tokens, kv_heads, head_dim])?,
+            slot_mapping: self.draft.workspace.slot_mapping_view(tokens)?,
+        };
+        self.ctx
+            .kv_cache_write(self.stream, &args)
+            .map_err(backend_error)
+    }
 }

@@ -55,7 +55,12 @@ pub(crate) fn select(
     }
     let rows = input.hidden_rows.len() / hidden;
     let top_k = spec.top_k;
-    let expected_topk = rows * top_k;
+    if top_k == 0 {
+        return Err(DraftError::Selector("top_k must be positive".into()));
+    }
+    let expected_topk = rows
+        .checked_mul(top_k)
+        .ok_or_else(|| DraftError::Selector("top-k size overflows".into()))?;
     if input.topk_ids.len() != expected_topk {
         return Err(DraftError::Selector(format!(
             "topk_ids length {} does not match {rows} rows * top_k {top_k}",
@@ -87,11 +92,20 @@ pub(crate) fn select(
             )));
         }
     }
-    validate_token_id("anchor_token_id", input.anchor_token_id, spec.vocab_size)?;
-    for (index, &token_id) in input.topk_ids.iter().enumerate() {
-        validate_token_id("topk_ids", token_id, spec.vocab_size)
-            .map_err(|error| DraftError::Selector(format!("{error} at index {index}")))?;
-    }
+    let anchor = token_index("anchor_token_id", input.anchor_token_id, spec.vocab_size)?;
+    let candidates = input
+        .topk_ids
+        .iter()
+        .enumerate()
+        .map(|(index, &id)| {
+            token_index("topk_ids", id, spec.vocab_size)
+                .map_err(|error| DraftError::Selector(format!("{error} at index {index}")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let tokens = TokenIndices {
+        anchor,
+        candidates: &candidates,
+    };
 
     let hidden_projection = linear(
         input.hidden_rows,
@@ -100,7 +114,7 @@ pub(crate) fn select(
         weights.hidden_projection,
         spec.rank,
     );
-    let lattice = build_lattice(weights, spec, input, rows, &hidden_projection);
+    let lattice = build_lattice(weights, spec, input.topk_logits, tokens, &hidden_projection)?;
     let (proposals_greedy, _) = greedy_walk(&lattice, input.topk_ids, rows, top_k);
     let (proposals_sampled, q_rows_sampled, _) =
         sampled_walk(&lattice, input.topk_ids, rows, top_k, sampling);
@@ -113,45 +127,57 @@ pub(crate) fn select(
     })
 }
 
-fn validate_token_id(name: &str, token_id: i64, vocab_size: usize) -> Result<(), DraftError> {
-    if token_id < 0 || token_id as usize >= vocab_size {
-        return Err(DraftError::Selector(format!(
-            "{name}={token_id} is outside vocab_size {vocab_size}"
-        )));
-    }
-    Ok(())
+struct TokenIndices<'a> {
+    anchor: usize,
+    candidates: &'a [usize],
+}
+
+fn token_index(name: &str, token_id: i64, vocab_size: usize) -> Result<usize, DraftError> {
+    usize::try_from(token_id)
+        .ok()
+        .filter(|&id| id < vocab_size)
+        .ok_or_else(|| {
+            DraftError::Selector(format!(
+                "{name}={token_id} is outside vocab_size {vocab_size}"
+            ))
+        })
 }
 
 fn build_lattice(
     weights: &SelectorWeights<'_>,
     spec: &SelectorSpec,
-    input: &SelectorInput<'_>,
-    rows: usize,
+    logits: &[f32],
+    tokens: TokenIndices<'_>,
     hidden_projection: &[f32],
-) -> Vec<f32> {
+) -> Result<Vec<f32>, DraftError> {
     let rank = spec.rank;
     let top_k = spec.top_k;
-    let mut lattice = vec![0.0f32; rows * top_k * top_k];
+    let rows = logits.len() / top_k;
+    let len = logits
+        .len()
+        .checked_mul(top_k)
+        .ok_or_else(|| DraftError::Selector("lattice size overflows".into()))?;
+    let mut lattice = vec![0.0f32; len];
     let mut unary = vec![0.0f32; top_k];
     let mut context = vec![0.0f32; rank];
     for e in 0..rows {
         let hidden_row = &hidden_projection[e * rank..(e + 1) * rank];
         for (c, unary_value) in unary.iter_mut().enumerate() {
-            *unary_value = input.topk_logits[e * top_k + c] * spec.output_multiplier;
+            *unary_value = logits[e * top_k + c] * spec.output_multiplier;
         }
         for p in 0..top_k {
             let predecessor_id = if e == 0 {
-                input.anchor_token_id
+                tokens.anchor
             } else {
-                input.topk_ids[(e - 1) * top_k + p]
-            } as usize;
+                tokens.candidates[(e - 1) * top_k + p]
+            };
             let predecessor_row =
                 &weights.predecessor_codebook[predecessor_id * rank..(predecessor_id + 1) * rank];
             for r in 0..rank {
                 context[r] = predecessor_row[r] * hidden_row[r];
             }
             for c in 0..top_k {
-                let candidate_id = input.topk_ids[e * top_k + c] as usize;
+                let candidate_id = tokens.candidates[e * top_k + c];
                 let successor_row =
                     &weights.successor_codebook[candidate_id * rank..(candidate_id + 1) * rank];
                 let mut transition = 0.0f32;
@@ -162,7 +188,7 @@ fn build_lattice(
             }
         }
     }
-    lattice
+    Ok(lattice)
 }
 
 fn greedy_walk(

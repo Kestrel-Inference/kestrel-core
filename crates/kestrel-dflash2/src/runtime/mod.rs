@@ -25,7 +25,7 @@ pub use planning::{
     estimate_workspace_bytes,
 };
 
-use kestrel_backend::{Buffer, Context, PreparedWeight, Stream};
+use kestrel_backend::{Buffer, Context, Stream};
 use kestrel_model_dflash2_ext::Dflash2Ops;
 use kestrel_weights::WeightReader;
 
@@ -420,62 +420,6 @@ impl DraftRuntime {
     fn ring_offset(&self, slot: usize) -> Result<u64, DraftRuntimeError> {
         let slot_u64 = common::to_u64(slot, "dflash2 slot")?;
         common::checked_mul(slot_u64, self.ring_slot_bytes, "dflash2 ring offset")
-    }
-
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-    )]
-    pub fn append_context_taps(
-        &mut self,
-        ctx: &Context,
-        stream: &Stream,
-        slot: usize,
-        taps: &DraftTaps<'_>,
-        row_offset: usize,
-        rows: usize,
-        start_position: usize,
-    ) -> Result<(), DraftRuntimeError> {
-        context::append_context_taps(
-            self,
-            ctx,
-            stream,
-            slot,
-            taps,
-            row_offset,
-            rows,
-            start_position,
-        )
-    }
-
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-    )]
-    pub fn propose_block(
-        &mut self,
-        ctx: &Context,
-        stream: &Stream,
-        slot: usize,
-        anchor_token_id: u32,
-        anchor_position: usize,
-        target_embed: &PreparedWeight,
-        target_lm_head: &PreparedWeight,
-        temperature: f32,
-        uniforms: Option<&[f32]>,
-    ) -> Result<DraftBlockProposal, DraftRuntimeError> {
-        forward::propose_block(
-            self,
-            ctx,
-            stream,
-            slot,
-            anchor_token_id,
-            anchor_position,
-            target_embed,
-            target_lm_head,
-            temperature,
-            uniforms,
-        )
     }
 
     pub fn block_hidden(&self) -> &Buffer {
