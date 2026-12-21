@@ -12,6 +12,9 @@ Read [architecture](docs/architecture.md), [memory placement](docs/memory.md)
 and [verification](docs/delivery.md). Device size is an input to planning.
 Tier availability depends on the model package and checkpoint format.
 
+[Development handoff and macOS setup](docs/progress.md) covers the current
+multi-repository baseline, remaining Clippy diagnostics and local integration.
+
 ## Repositories
 
 All repositories live under `github.com/Kestrel-Inference`:
