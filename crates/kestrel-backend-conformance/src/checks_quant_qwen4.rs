@@ -59,7 +59,7 @@ fn prepare_quantized_per_channel(
                 "quantized source value {value} is not an exact INT8 multiple of {scale}"
             ));
         }
-        data.push((scaled as i32) as i8 as u8);
+        data.push((scaled as i8).cast_unsigned());
     }
     let scales = vec![scale; rows];
     let scale_bytes = golden_quant::f16_scale_bytes(&scales)?;
@@ -356,7 +356,6 @@ fn verify_ple_embedded(
     stream: &Stream,
     dtype: u32,
 ) -> Result<(), String> {
-    let tokens = 2usize;
     let table_values = [0.5f32, -1.0, 1.5, -0.25];
     let key_source = representable_values(30, PLE_CHANNEL * PLE_EMBED_DIM);
     let value_source = representable_values(31, PLE_HIDDEN * PLE_EMBED_DIM);
@@ -381,129 +380,75 @@ fn verify_ple_embedded(
     let conv_state = upload_f32(ctx, stream, &[0.0f32; PLE_CHANNEL * PLE_HISTORY], dtype)?;
     let mut golden_conv: Vec<f64> = vec![0.0; PLE_CHANNEL * PLE_HISTORY];
 
-    let prefill_hyper = representable_values(36, tokens * PLE_CHANNEL);
-    let prefill_ngrams = [1u32, 3u32];
-    let prefill_embeddings = [table_values[1], table_values[3]];
-    let prefill_slots = [0u32];
-    let prefill_lens = [2u32];
-    let expected_prefill = golden_qwen4::ple_forward(
-        &PleGolden {
-            hyper: &prefill_hyper,
-            ngram_rows: &prefill_ngrams,
-            key_weight: &key_values,
-            value_weight: &value_values,
-            table_weight: &table_values,
-            norm_key: &norm_key_values,
-            norm_query: &norm_query_values,
-            norm_conv: &norm_conv_values,
-            conv_weight: &conv_weight_values,
-            seq_slots: &prefill_slots,
-            query_lens: &prefill_lens,
-            num_slots: 1,
-            hc: PLE_HC,
-            hidden: PLE_HIDDEN,
-            ngram_heads: 1,
-            head_dim: PLE_EMBED_DIM,
-            kernel: PLE_KERNEL,
-            dilation: PLE_DILATION,
-            eps: 1e-5,
-        },
-        &mut golden_conv,
-    )?;
-    let actual_prefill = run_ple_embedded(&PleEmbeddedCall {
-        ops,
-        ctx,
-        stream,
-        dtype,
-        key_weight: &key_weight,
-        value_weight: &value_weight,
-        norm_key: &norm_key,
-        norm_query: &norm_query,
-        norm_conv: &norm_conv,
-        conv_weight: &conv_weight,
-        conv_state: &conv_state,
-        tokens,
-        hyper: &prefill_hyper,
-        embeddings: &prefill_embeddings,
-        seq_slots: &prefill_slots,
-        query_lens: &prefill_lens,
-        in_place: false,
-        label: "quantized ple prefill",
-    })?;
-    compare_close(
-        &actual_prefill,
-        &expected_prefill,
-        dtype,
-        "quantized ple_forward_embedded prefill out",
-    )?;
-    let actual_conv = download_f32(ctx, stream, &conv_state, dtype)?;
-    compare_close(
-        &actual_conv,
-        &golden_conv,
-        dtype,
-        "quantized ple_forward_embedded prefill conv_state",
-    )?;
-
-    let decode_hyper = representable_values(37, PLE_CHANNEL);
-    let decode_ngrams = [0u32];
-    let decode_embeddings = [table_values[0]];
-    let decode_slots = [0u32];
-    let decode_lens = [1u32];
-    let expected_decode = golden_qwen4::ple_forward(
-        &PleGolden {
-            hyper: &decode_hyper,
-            ngram_rows: &decode_ngrams,
-            key_weight: &key_values,
-            value_weight: &value_values,
-            table_weight: &table_values,
-            norm_key: &norm_key_values,
-            norm_query: &norm_query_values,
-            norm_conv: &norm_conv_values,
-            conv_weight: &conv_weight_values,
-            seq_slots: &decode_slots,
-            query_lens: &decode_lens,
-            num_slots: 1,
-            hc: PLE_HC,
-            hidden: PLE_HIDDEN,
-            ngram_heads: 1,
-            head_dim: PLE_EMBED_DIM,
-            kernel: PLE_KERNEL,
-            dilation: PLE_DILATION,
-            eps: 1e-5,
-        },
-        &mut golden_conv,
-    )?;
-    let actual_decode = run_ple_embedded(&PleEmbeddedCall {
-        ops,
-        ctx,
-        stream,
-        dtype,
-        key_weight: &key_weight,
-        value_weight: &value_weight,
-        norm_key: &norm_key,
-        norm_query: &norm_query,
-        norm_conv: &norm_conv,
-        conv_weight: &conv_weight,
-        conv_state: &conv_state,
-        tokens: 1,
-        hyper: &decode_hyper,
-        embeddings: &decode_embeddings,
-        seq_slots: &decode_slots,
-        query_lens: &decode_lens,
-        in_place: true,
-        label: "quantized ple decode",
-    })?;
-    compare_close(
-        &actual_decode,
-        &expected_decode,
-        dtype,
-        "quantized ple_forward_embedded decode out",
-    )?;
-    let actual_conv = download_f32(ctx, stream, &conv_state, dtype)?;
-    compare_close(
-        &actual_conv,
-        &golden_conv,
-        dtype,
-        "quantized ple_forward_embedded decode conv_state",
-    )
+    for (phase, seed, ngrams, in_place) in [
+        ("prefill", 36, &[1u32, 3][..], false),
+        ("decode", 37, &[0][..], true),
+    ] {
+        let tokens = ngrams.len();
+        let slots = [0u32];
+        let lens = [crate::harness::fixture_dim(tokens)];
+        let hyper = representable_values(seed, tokens * PLE_CHANNEL);
+        let embeddings = ngrams
+            .iter()
+            .map(|&id| table_values[id as usize])
+            .collect::<Vec<_>>();
+        let expected = golden_qwen4::ple_forward(
+            &PleGolden {
+                hyper: &hyper,
+                ngram_rows: ngrams,
+                key_weight: &key_values,
+                value_weight: &value_values,
+                table_weight: &table_values,
+                norm_key: &norm_key_values,
+                norm_query: &norm_query_values,
+                norm_conv: &norm_conv_values,
+                conv_weight: &conv_weight_values,
+                seq_slots: &slots,
+                query_lens: &lens,
+                num_slots: 1,
+                hc: PLE_HC,
+                hidden: PLE_HIDDEN,
+                ngram_heads: 1,
+                head_dim: PLE_EMBED_DIM,
+                kernel: PLE_KERNEL,
+                dilation: PLE_DILATION,
+                eps: 1e-5,
+            },
+            &mut golden_conv,
+        )?;
+        let actual = run_ple_embedded(&PleEmbeddedCall {
+            ops,
+            ctx,
+            stream,
+            dtype,
+            key_weight: &key_weight,
+            value_weight: &value_weight,
+            norm_key: &norm_key,
+            norm_query: &norm_query,
+            norm_conv: &norm_conv,
+            conv_weight: &conv_weight,
+            conv_state: &conv_state,
+            tokens,
+            hyper: &hyper,
+            embeddings: &embeddings,
+            seq_slots: &slots,
+            query_lens: &lens,
+            in_place,
+            label: &format!("quantized ple {phase}"),
+        })?;
+        compare_close(
+            &actual,
+            &expected,
+            dtype,
+            &format!("quantized ple_forward_embedded {phase} out"),
+        )?;
+        let actual_conv = download_f32(ctx, stream, &conv_state, dtype)?;
+        compare_close(
+            &actual_conv,
+            &golden_conv,
+            dtype,
+            &format!("quantized ple_forward_embedded {phase} conv_state"),
+        )?;
+    }
+    Ok(())
 }

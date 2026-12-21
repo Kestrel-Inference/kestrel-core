@@ -139,16 +139,13 @@ pub fn dequantize_nvfp4_f32(
     cols: usize,
     effective_global_scale: f32,
 ) -> Result<Vec<f32>, WeightError> {
-    let mut out = Vec::new();
-    dequantize_nvfp4_rows_into(
+    let out = dequantize_nvfp4_rows_f32(
         codes,
         scales_e4m3,
-        rows,
-        cols,
+        [rows, cols],
         0,
         rows,
         effective_global_scale,
-        &mut out,
     )?;
     if out.len() != rows * cols {
         return Err(conversion_error("NVFP4 dequantized length mismatch"));
@@ -170,47 +167,15 @@ pub fn dequantize_nvfp4_canonical_f32(
 
 /// Dequantizes a contiguous row range `[row_start, row_start + row_count)` of
 /// a full `[total_rows, cols]` NVFP4 matrix into row-major f32 values.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Keep tensor geometry and allocation policy explicit during loading"
-)]
 pub fn dequantize_nvfp4_rows_f32(
     codes: &[u8],
     scales_e4m3: &[u8],
-    total_rows: usize,
-    cols: usize,
+    [total_rows, cols]: [usize; 2],
     row_start: usize,
     row_count: usize,
     effective_global_scale: f32,
 ) -> Result<Vec<f32>, WeightError> {
     let mut out = Vec::new();
-    dequantize_nvfp4_rows_into(
-        codes,
-        scales_e4m3,
-        total_rows,
-        cols,
-        row_start,
-        row_count,
-        effective_global_scale,
-        &mut out,
-    )?;
-    Ok(out)
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Keep tensor geometry and allocation policy explicit during loading"
-)]
-fn dequantize_nvfp4_rows_into(
-    codes: &[u8],
-    scales_e4m3: &[u8],
-    total_rows: usize,
-    cols: usize,
-    row_start: usize,
-    row_count: usize,
-    effective_global_scale: f32,
-    out: &mut Vec<f32>,
-) -> Result<(), WeightError> {
     if !effective_global_scale.is_finite() || effective_global_scale <= 0.0 {
         return Err(conversion_error(format!(
             "NVFP4 effective global scale {effective_global_scale} must be finite and positive"
@@ -262,7 +227,7 @@ fn dequantize_nvfp4_rows_into(
             }
         }
     }
-    Ok(())
+    Ok(out)
 }
 
 /// Computes `weight[row] . x` for an NVFP4 matrix without expanding the row.
@@ -325,11 +290,11 @@ pub fn nvfp4_row_dot_f32(
 fn encode_e2m1_code(value: f32) -> u8 {
     let mut best_code = 0u8;
     let mut best_error = f32::INFINITY;
-    for (code, &lut) in NVFP4_E2M1_LUT.iter().enumerate() {
+    for (code, &lut) in (0u8..).zip(&NVFP4_E2M1_LUT) {
         let error = (value - lut).abs();
         if error < best_error {
             best_error = error;
-            best_code = code as u8;
+            best_code = code;
         }
     }
     best_code

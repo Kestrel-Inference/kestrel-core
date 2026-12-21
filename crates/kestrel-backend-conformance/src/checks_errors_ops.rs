@@ -195,13 +195,22 @@ pub(crate) fn verify_attention(ctx: &Context, stream: &Stream, dtype: u32) -> Re
         run_attention(ctx, stream, false, &base, &int_q)
     })?;
 
+    verify_cache_rank(ctx, stream, dtype, &base)
+}
+
+fn verify_cache_rank(
+    ctx: &Context,
+    stream: &Stream,
+    dtype: u32,
+    base: &AttentionInputs<'_>,
+) -> Result<(), String> {
     expect_invalid_arg_status("attention k_cache rank 3", || {
-        let q_view = TensorView::dense(&q, dtype, &[1, 2, 2])?;
-        let k_cache = TensorView::dense(&cache, dtype, &[2, 2, 2])?;
-        let v_cache = TensorView::dense(&cache, dtype, &[2, 2, 1, 2])?;
-        let out_view = TensorView::dense(&out, dtype, &[1, 2, 2])?;
-        let block_table = TensorView::dense(&block_ok, KESTREL_DTYPE_INT32, &[1, 1])?;
-        let seq_lens = TensorView::dense(&seq_ok, KESTREL_DTYPE_UINT32, &[1])?;
+        let q_view = TensorView::dense(base.q, dtype, &[1, 2, 2])?;
+        let k_cache = TensorView::dense(base.cache, dtype, &[2, 2, 2])?;
+        let v_cache = TensorView::dense(base.cache, dtype, &[2, 2, 1, 2])?;
+        let out_view = TensorView::dense(base.out, dtype, &[1, 2, 2])?;
+        let block_table = TensorView::dense(base.block, KESTREL_DTYPE_INT32, &[1, 1])?;
+        let seq_lens = TensorView::dense(base.seq, KESTREL_DTYPE_UINT32, &[1])?;
         ctx.paged_attention_decode(
             stream,
             &PagedAttentionArgs {
@@ -233,81 +242,58 @@ pub(crate) fn verify_gemm(ctx: &Context, stream: &Stream, dtype: u32) -> Result<
     let bias = upload_zero_bytes(ctx, stream, 32)?;
     let bias_other = upload_zero_bytes(ctx, stream, 32)?;
     let a_i32 = upload_zero_bytes(ctx, stream, 32)?;
-
+    let valid = || -> Result<_, BackendError> {
+        Ok(GemmArgs {
+            a: TensorView::dense(&a, dtype, &[2, 2])?,
+            weight: &weight,
+            c: TensorView::dense(&c, dtype, &[2, 2])?,
+            bias: None,
+            alpha: 1.0,
+            beta: 0.0,
+        })
+    };
     expect_invalid_arg_status("gemm K mismatch", || {
-        let a_view = TensorView::dense(&a, dtype, &[2, 3])?;
-        let c_view = TensorView::dense(&c, dtype, &[2, 2])?;
         ctx.gemm(
             stream,
             &GemmArgs {
-                a: a_view,
-                weight: &weight,
-                c: c_view,
-                bias: None,
-                alpha: 1.0,
-                beta: 0.0,
+                a: TensorView::dense(&a, dtype, &[2, 3])?,
+                ..valid()?
             },
         )
     })?;
     expect_invalid_arg_status("gemm c shape mismatch", || {
-        let a_view = TensorView::dense(&a, dtype, &[2, 2])?;
-        let c_view = TensorView::dense(&c, dtype, &[1, 4])?;
         ctx.gemm(
             stream,
             &GemmArgs {
-                a: a_view,
-                weight: &weight,
-                c: c_view,
-                bias: None,
-                alpha: 1.0,
-                beta: 0.0,
+                c: TensorView::dense(&c, dtype, &[1, 4])?,
+                ..valid()?
             },
         )
     })?;
     expect_invalid_arg_status("gemm c rank 1", || {
-        let a_view = TensorView::dense(&a, dtype, &[2, 2])?;
-        let c_view = TensorView::dense(&c, dtype, &[4])?;
         ctx.gemm(
             stream,
             &GemmArgs {
-                a: a_view,
-                weight: &weight,
-                c: c_view,
-                bias: None,
-                alpha: 1.0,
-                beta: 0.0,
+                c: TensorView::dense(&c, dtype, &[4])?,
+                ..valid()?
             },
         )
     })?;
     expect_invalid_arg_status("gemm bias length mismatch", || {
-        let a_view = TensorView::dense(&a, dtype, &[2, 2])?;
-        let c_view = TensorView::dense(&c, dtype, &[2, 2])?;
-        let bias_view = TensorView::dense(&bias, dtype, &[3])?;
         ctx.gemm(
             stream,
             &GemmArgs {
-                a: a_view,
-                weight: &weight,
-                c: c_view,
-                bias: Some(bias_view),
-                alpha: 1.0,
-                beta: 0.0,
+                bias: Some(TensorView::dense(&bias, dtype, &[3])?),
+                ..valid()?
             },
         )
     })?;
     expect_invalid_arg_status("gemm bias rank 2", || {
-        let a_view = TensorView::dense(&a, dtype, &[2, 2])?;
-        let c_view = TensorView::dense(&c, dtype, &[2, 2])?;
-        let bias_view = TensorView::dense(&bias, dtype, &[1, 2])?;
         ctx.gemm(
             stream,
             &GemmArgs {
-                a: a_view,
-                weight: &weight,
-                c: c_view,
-                bias: Some(bias_view),
-                alpha: 1.0,
-                beta: 0.0,
+                bias: Some(TensorView::dense(&bias, dtype, &[1, 2])?),
+                ..valid()?
             },
         )
     })?;
@@ -316,64 +302,40 @@ pub(crate) fn verify_gemm(ctx: &Context, stream: &Stream, dtype: u32) -> Result<
         ("gemm beta infinite", 1.0, f32::INFINITY),
     ] {
         expect_invalid_arg_status(label, || {
-            let a_view = TensorView::dense(&a, dtype, &[2, 2])?;
-            let c_view = TensorView::dense(&c, dtype, &[2, 2])?;
             ctx.gemm(
                 stream,
                 &GemmArgs {
-                    a: a_view,
-                    weight: &weight,
-                    c: c_view,
-                    bias: None,
                     alpha,
                     beta,
+                    ..valid()?
                 },
             )
         })?;
     }
     expect_invalid_arg_status("gemm c dtype mismatch", || {
-        let a_view = TensorView::dense(&a, dtype, &[2, 2])?;
-        let c_view = TensorView::dense(&c_other, other, &[2, 2])?;
         ctx.gemm(
             stream,
             &GemmArgs {
-                a: a_view,
-                weight: &weight,
-                c: c_view,
-                bias: None,
-                alpha: 1.0,
-                beta: 0.0,
+                c: TensorView::dense(&c_other, other, &[2, 2])?,
+                ..valid()?
             },
         )
     })?;
     expect_invalid_arg_status("gemm bias dtype mismatch", || {
-        let a_view = TensorView::dense(&a, dtype, &[2, 2])?;
-        let c_view = TensorView::dense(&c, dtype, &[2, 2])?;
-        let bias_view = TensorView::dense(&bias_other, other, &[2])?;
         ctx.gemm(
             stream,
             &GemmArgs {
-                a: a_view,
-                weight: &weight,
-                c: c_view,
-                bias: Some(bias_view),
-                alpha: 1.0,
-                beta: 0.0,
+                bias: Some(TensorView::dense(&bias_other, other, &[2])?),
+                ..valid()?
             },
         )
     })?;
     expect_unsupported_status("gemm I32 a", || {
-        let a_view = TensorView::dense(&a_i32, KESTREL_DTYPE_INT32, &[2, 2])?;
-        let c_view = TensorView::dense(&c, dtype, &[2, 2])?;
         ctx.gemm(
             stream,
             &GemmArgs {
-                a: a_view,
-                weight: &weight,
-                c: c_view,
-                bias: None,
-                alpha: 1.0,
-                beta: 0.0,
+                a: TensorView::dense(&a_i32, KESTREL_DTYPE_INT32, &[2, 2])?,
+                ..valid()?
             },
         )
     })
@@ -510,7 +472,6 @@ pub(crate) fn verify_sample(ctx: &Context, stream: &Stream, dtype: u32) -> Resul
     let logits_i32 = upload_zero_bytes(ctx, stream, 16)?;
     let out_tokens = upload_zero_bytes(ctx, stream, 16)?;
     let out_tokens_f32 = upload_zero_bytes(ctx, stream, 16)?;
-    let out_tokens_two = upload_zero_bytes(ctx, stream, 16)?;
     let buffers = SampleBuffers {
         logits: &logits,
         out: &out_tokens,
@@ -600,8 +561,23 @@ pub(crate) fn verify_sample(ctx: &Context, stream: &Stream, dtype: u32) -> Resul
         run_sample(ctx, stream, &int_logits, &int_logits_params)
     })?;
 
-    let rank1_logits = dense_view(&logits, dtype, &[2])?;
-    let indices_view = dense_view(&out_tokens, KESTREL_DTYPE_UINT32, &[1])?;
+    verify_sample_shapes(ctx, stream, dtype, buffers)
+}
+
+fn verify_sample_shapes(
+    ctx: &Context,
+    stream: &Stream,
+    dtype: u32,
+    buffers: SampleBuffers<'_>,
+) -> Result<(), String> {
+    let out_tokens_two = upload_zero_bytes(ctx, stream, 16)?;
+    let temperatures = [0.0f32];
+    let top_p = [1.0f32];
+    let top_k = [0u32];
+    let seeds = [1u64];
+    let min_p = [0.0f32];
+    let rank1_logits = dense_view(buffers.logits, dtype, &[2])?;
+    let indices_view = dense_view(buffers.out, KESTREL_DTYPE_UINT32, &[1])?;
     let rank_result = ctx.sample(
         stream,
         &SampleArgs {
@@ -616,7 +592,7 @@ pub(crate) fn verify_sample(ctx: &Context, stream: &Stream, dtype: u32) -> Resul
     );
     expect_client_invalid_argument("sample logits rank 1", rank_result)?;
 
-    let logits_view = dense_view(&logits, dtype, &[1, 2])?;
+    let logits_view = dense_view(buffers.logits, dtype, &[1, 2])?;
     let tokens_two = dense_view(&out_tokens_two, KESTREL_DTYPE_UINT32, &[2])?;
     let rows_result = ctx.sample(
         stream,
@@ -632,8 +608,8 @@ pub(crate) fn verify_sample(ctx: &Context, stream: &Stream, dtype: u32) -> Resul
     );
     expect_client_invalid_argument("sample out_tokens rows mismatch", rows_result)?;
 
-    let logits_view = dense_view(&logits, dtype, &[1, 2])?;
-    let out_view = dense_view(&out_tokens, KESTREL_DTYPE_UINT32, &[1])?;
+    let logits_view = dense_view(buffers.logits, dtype, &[1, 2])?;
+    let out_view = dense_view(buffers.out, KESTREL_DTYPE_UINT32, &[1])?;
     let arrays = [0.0f32, 0.0];
     let array_result = ctx.sample(
         stream,
@@ -649,8 +625,8 @@ pub(crate) fn verify_sample(ctx: &Context, stream: &Stream, dtype: u32) -> Resul
     );
     expect_client_invalid_argument("sample host array length mismatch", array_result)?;
 
-    let logits_view = dense_view(&logits, dtype, &[1, 2])?;
-    let out_view = dense_view(&out_tokens, KESTREL_DTYPE_UINT32, &[1])?;
+    let logits_view = dense_view(buffers.logits, dtype, &[1, 2])?;
+    let out_view = dense_view(buffers.out, KESTREL_DTYPE_UINT32, &[1])?;
     let short_min_p = [0.0f32; 2];
     let min_p_result = ctx.sample(
         stream,

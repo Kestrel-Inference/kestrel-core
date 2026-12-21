@@ -431,134 +431,85 @@ fn verify_rope(ctx: &Context, stream: &Stream, dtype: u32) -> Result<(), String>
     let k_other = upload_zero_bytes(ctx, stream, 32)?;
     let k_wrong_shape = upload_zero_bytes(ctx, stream, 32)?;
     let q_i32 = upload_zero_bytes(ctx, stream, 64)?;
-
+    let valid = || -> Result<_, BackendError> {
+        Ok(RopeArgs {
+            q: TensorView::dense(&q, dtype, &[2, 2, 4])?,
+            k: None,
+            positions: TensorView::dense(&positions, KESTREL_DTYPE_UINT32, &[2])?,
+            cos_sin_cache: TensorView::dense(&cache, KESTREL_DTYPE_F32, &[4, 4])?,
+            rotary_dim: 4,
+            interleaved: false,
+        })
+    };
     expect_invalid_arg_status("rope position out of range", || {
-        let q_view = TensorView::dense(&q, dtype, &[2, 2, 4])?;
-        let positions_view = TensorView::dense(&positions_oor, KESTREL_DTYPE_UINT32, &[2])?;
-        let cache_view = TensorView::dense(&cache, KESTREL_DTYPE_F32, &[4, 4])?;
         ctx.rope(
             stream,
             &RopeArgs {
-                q: q_view,
-                k: None,
-                positions: positions_view,
-                cos_sin_cache: cache_view,
-                rotary_dim: 4,
-                interleaved: false,
+                positions: TensorView::dense(&positions_oor, KESTREL_DTYPE_UINT32, &[2])?,
+                ..valid()?
             },
         )
     })?;
     expect_invalid_arg_status("rope positions dtype F32", || {
-        let q_view = TensorView::dense(&q, dtype, &[2, 2, 4])?;
-        let positions_view = TensorView::dense(&positions_f32, KESTREL_DTYPE_F32, &[2])?;
-        let cache_view = TensorView::dense(&cache, KESTREL_DTYPE_F32, &[4, 4])?;
         ctx.rope(
             stream,
             &RopeArgs {
-                q: q_view,
-                k: None,
-                positions: positions_view,
-                cos_sin_cache: cache_view,
-                rotary_dim: 4,
-                interleaved: false,
+                positions: TensorView::dense(&positions_f32, KESTREL_DTYPE_F32, &[2])?,
+                ..valid()?
             },
         )
     })?;
     expect_invalid_arg_status("rope q rank 2", || {
-        let q_view = TensorView::dense(&q, dtype, &[4, 4])?;
-        let positions_view = TensorView::dense(&positions, KESTREL_DTYPE_UINT32, &[2])?;
-        let cache_view = TensorView::dense(&cache, KESTREL_DTYPE_F32, &[4, 4])?;
         ctx.rope(
             stream,
             &RopeArgs {
-                q: q_view,
-                k: None,
-                positions: positions_view,
-                cos_sin_cache: cache_view,
-                rotary_dim: 4,
-                interleaved: false,
+                q: TensorView::dense(&q, dtype, &[4, 4])?,
+                ..valid()?
             },
         )
     })?;
     expect_invalid_arg_status("rope rotary_dim odd", || {
-        let q_view = TensorView::dense(&q, dtype, &[2, 2, 4])?;
-        let positions_view = TensorView::dense(&positions, KESTREL_DTYPE_UINT32, &[2])?;
-        let cache_view = TensorView::dense(&cache, KESTREL_DTYPE_F32, &[4, 4])?;
         ctx.rope(
             stream,
             &RopeArgs {
-                q: q_view,
-                k: None,
-                positions: positions_view,
-                cos_sin_cache: cache_view,
                 rotary_dim: 3,
-                interleaved: false,
+                ..valid()?
             },
         )
     })?;
     expect_invalid_arg_status("rope cache column mismatch", || {
-        let q_view = TensorView::dense(&q, dtype, &[2, 2, 4])?;
-        let positions_view = TensorView::dense(&positions, KESTREL_DTYPE_UINT32, &[2])?;
-        let cache_view = TensorView::dense(&cache, KESTREL_DTYPE_F32, &[4, 3])?;
         ctx.rope(
             stream,
             &RopeArgs {
-                q: q_view,
-                k: None,
-                positions: positions_view,
-                cos_sin_cache: cache_view,
-                rotary_dim: 4,
-                interleaved: false,
+                cos_sin_cache: TensorView::dense(&cache, KESTREL_DTYPE_F32, &[4, 3])?,
+                ..valid()?
             },
         )
     })?;
     expect_invalid_arg_status("rope k dtype mismatch", || {
-        let q_view = TensorView::dense(&q, dtype, &[2, 2, 4])?;
-        let k_view = TensorView::dense(&k_other, other, &[2, 1, 4])?;
-        let positions_view = TensorView::dense(&positions, KESTREL_DTYPE_UINT32, &[2])?;
-        let cache_view = TensorView::dense(&cache, KESTREL_DTYPE_F32, &[4, 4])?;
         ctx.rope(
             stream,
             &RopeArgs {
-                q: q_view,
-                k: Some(k_view),
-                positions: positions_view,
-                cos_sin_cache: cache_view,
-                rotary_dim: 4,
-                interleaved: false,
+                k: Some(TensorView::dense(&k_other, other, &[2, 1, 4])?),
+                ..valid()?
             },
         )
     })?;
     expect_invalid_arg_status("rope k token mismatch", || {
-        let q_view = TensorView::dense(&q, dtype, &[2, 2, 4])?;
-        let k_view = TensorView::dense(&k_wrong_shape, dtype, &[1, 1, 4])?;
-        let positions_view = TensorView::dense(&positions, KESTREL_DTYPE_UINT32, &[2])?;
-        let cache_view = TensorView::dense(&cache, KESTREL_DTYPE_F32, &[4, 4])?;
         ctx.rope(
             stream,
             &RopeArgs {
-                q: q_view,
-                k: Some(k_view),
-                positions: positions_view,
-                cos_sin_cache: cache_view,
-                rotary_dim: 4,
-                interleaved: false,
+                k: Some(TensorView::dense(&k_wrong_shape, dtype, &[1, 1, 4])?),
+                ..valid()?
             },
         )
     })?;
     expect_unsupported_status("rope q I32", || {
-        let q_view = TensorView::dense(&q_i32, KESTREL_DTYPE_INT32, &[2, 2, 4])?;
-        let positions_view = TensorView::dense(&positions, KESTREL_DTYPE_UINT32, &[2])?;
-        let cache_view = TensorView::dense(&cache, KESTREL_DTYPE_F32, &[4, 4])?;
         ctx.rope(
             stream,
             &RopeArgs {
-                q: q_view,
-                k: None,
-                positions: positions_view,
-                cos_sin_cache: cache_view,
-                rotary_dim: 4,
-                interleaved: false,
+                q: TensorView::dense(&q_i32, KESTREL_DTYPE_INT32, &[2, 2, 4])?,
+                ..valid()?
             },
         )
     })

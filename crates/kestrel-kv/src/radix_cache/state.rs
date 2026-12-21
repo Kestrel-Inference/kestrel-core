@@ -69,13 +69,17 @@ impl RadixCache {
         self.state_anchors.contains(&block_hash)
     }
 
-    #[inline]
-    pub(super) fn leaf_evict_rank(&self, node: &RadixNode) -> u8 {
-        if self.requires_state_component && node.state_count == 0 {
+    pub(super) fn state_rank(requires: bool, count: u32) -> u8 {
+        if requires && count == 0 {
             EVICT_RANK_ORPHAN
         } else {
             EVICT_RANK_LIVE
         }
+    }
+
+    #[inline]
+    pub(super) fn leaf_evict_rank(&self, node: &RadixNode) -> u8 {
+        Self::state_rank(self.requires_state_component, node.state_count)
     }
 
     /// Registers `block_hash` as carrying a live hybrid/SWA state checkpoint on its resident
@@ -92,11 +96,7 @@ impl RadixCache {
         let requires = self.requires_state_component;
         if let Some(node) = self.node_mut(nid) {
             let eligible = node.lock_ref == 0 && node.children.is_empty();
-            let old_rank = if requires && node.state_count == 0 {
-                EVICT_RANK_ORPHAN
-            } else {
-                EVICT_RANK_LIVE
-            };
+            let old_rank = Self::state_rank(requires, node.state_count);
             let tick = node.last_access_tick;
             node.state_count = node.state_count.saturating_add(1);
             let new_rank = EVICT_RANK_LIVE;
@@ -118,18 +118,10 @@ impl RadixCache {
             let requires = self.requires_state_component;
             if let Some(node) = self.node_mut(nid) {
                 let eligible = node.lock_ref == 0 && node.children.is_empty();
-                let old_rank = if requires && node.state_count == 0 {
-                    EVICT_RANK_ORPHAN
-                } else {
-                    EVICT_RANK_LIVE
-                };
+                let old_rank = Self::state_rank(requires, node.state_count);
                 let tick = node.last_access_tick;
                 node.state_count = node.state_count.saturating_sub(1);
-                let new_rank = if requires && node.state_count == 0 {
-                    EVICT_RANK_ORPHAN
-                } else {
-                    EVICT_RANK_LIVE
-                };
+                let new_rank = Self::state_rank(requires, node.state_count);
                 if eligible && old_rank != new_rank {
                     self.evictable_leaves.remove(&(old_rank, tick, nid));
                     self.evictable_leaves.insert((new_rank, tick, nid));
@@ -157,18 +149,10 @@ impl RadixCache {
         let requires = self.requires_state_component;
         let is_unpinned_leaf = if let Some(node) = self.node_mut(nid) {
             let eligible = node.lock_ref == 0 && node.children.is_empty();
-            let old_rank = if requires && node.state_count == 0 {
-                EVICT_RANK_ORPHAN
-            } else {
-                EVICT_RANK_LIVE
-            };
+            let old_rank = Self::state_rank(requires, node.state_count);
             let tick = node.last_access_tick;
             node.state_count = node.state_count.saturating_sub(1);
-            let new_rank = if requires && node.state_count == 0 {
-                EVICT_RANK_ORPHAN
-            } else {
-                EVICT_RANK_LIVE
-            };
+            let new_rank = Self::state_rank(requires, node.state_count);
             if eligible && old_rank != new_rank {
                 self.evictable_leaves.remove(&(old_rank, tick, nid));
                 self.evictable_leaves.insert((new_rank, tick, nid));
@@ -250,11 +234,7 @@ impl RadixCache {
                 let promote_parent = self.node_mut(pid).and_then(|p| {
                     p.children.remove(&fk);
                     if pid != ROOT_ID && p.lock_ref == 0 && p.children.is_empty() {
-                        let prank = if requires && p.state_count == 0 {
-                            EVICT_RANK_ORPHAN
-                        } else {
-                            EVICT_RANK_LIVE
-                        };
+                        let prank = Self::state_rank(requires, p.state_count);
                         Some((prank, p.last_access_tick))
                     } else {
                         None

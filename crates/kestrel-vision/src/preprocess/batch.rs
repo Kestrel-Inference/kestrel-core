@@ -5,81 +5,27 @@ use std::borrow::Cow;
 use anyhow::{Context, Result, bail};
 
 use crate::preprocess::{
-    PreparedVisionBatch, PreprocessConfig, RgbImage, build_rope_2d_tables, pack_rgb_patches,
+    PreprocessConfig, RgbImage, build_rope_2d_tables, pack_rgb_patches, pack_rgb_video_slice,
     resize_rgb_bilinear, smart_resize_grid,
 };
 
-/// Packs one temporal slice of `temporal_patch_size` equally-sized RGB frames into Conv3d-aligned
-/// uint8 patch vectors (`[gh * gw, temporal_patch_size * patch_size * patch_size * 3]`).
-pub fn pack_rgb_video_slice(
-    slice_frames: &[&RgbImage],
-    patch_size: usize,
-    merge_size: usize,
-    merge_grouped: bool,
-    out: &mut Vec<u8>,
-) -> Result<(usize, usize)> {
-    let Some(&first) = slice_frames.first() else {
-        bail!("pack_rgb_video_slice: slice_frames must be non-empty");
-    };
-    if patch_size == 0 || merge_size == 0 {
-        bail!("pack_rgb_video_slice: patch_size and merge_size must be > 0");
-    }
-    if !first.height.is_multiple_of(patch_size) || !first.width.is_multiple_of(patch_size) {
-        bail!(
-            "pack_rgb_video_slice: frame {}x{} not divisible by patch_size {patch_size}",
-            first.height,
-            first.width
-        );
-    }
-    for (idx, frame) in slice_frames.iter().enumerate().skip(1) {
-        if frame.height != first.height || frame.width != first.width {
-            bail!(
-                "pack_rgb_video_slice: frame {idx} ({}x{}) != frame 0 ({}x{})",
-                frame.width,
-                frame.height,
-                first.width,
-                first.height
-            );
-        }
-    }
-    let (gh, gw) = (first.height / patch_size, first.width / patch_size);
-    if !gh.is_multiple_of(merge_size) || !gw.is_multiple_of(merge_size) {
-        bail!("pack_rgb_video_slice: grid {gh}x{gw} not divisible by merge_size {merge_size}");
-    }
-
-    let tp = slice_frames.len();
-    out.reserve(gh * gw * tp * patch_size * patch_size * 3);
-    let emit_patch = |py: usize, px: usize, out: &mut Vec<u8>| {
-        let (y0, x0) = (py * patch_size, px * patch_size);
-        for frame in slice_frames {
-            for dy in 0..patch_size {
-                let row_off = ((y0 + dy) * frame.width + x0) * 3;
-                out.extend_from_slice(&frame.data[row_off..row_off + patch_size * 3]);
-            }
-        }
-    };
-
-    if merge_grouped {
-        for bh in 0..(gh / merge_size) {
-            for bw in 0..(gw / merge_size) {
-                for mh in 0..merge_size {
-                    for mw in 0..merge_size {
-                        emit_patch(bh * merge_size + mh, bw * merge_size + mw, out);
-                    }
-                }
-            }
-        }
-    } else {
-        for py in 0..gh {
-            for px in 0..gw {
-                emit_patch(py, px, out);
-            }
-        }
-    }
-    Ok((gh, gw))
+/// Host-packed multi-image batch ready for vision backend execution.
+#[derive(Debug, Clone)]
+pub struct PreparedVisionBatch {
+    pub packed_rgb_u8: Vec<u8>,
+    pub cu_seqlens: Vec<i32>,
+    pub grid_hw: Vec<i32>,
+    pub rope_cos: Vec<f32>,
+    pub rope_sin: Vec<f32>,
+    pub num_images: usize,
+    pub total_patches: usize,
+    pub total_merged_tokens: usize,
+    pub patch_dim: usize,
+    pub merge_grouped: bool,
 }
 
 /// One static image or multi-frame video clip in a mixed prefill step batch.
+#[derive(Clone, Copy)]
 pub enum MediaStepItem<'a> {
     Image {
         image: &'a RgbImage,
@@ -117,7 +63,10 @@ fn append_video_frames(
         && frames
             .iter()
             .all(|f| f.height == first.height && f.width == first.width)
-        && grid_t * (first.height / factor) * (first.width / factor) == expected_merged;
+        && grid_t
+            .checked_mul(first.height / factor)
+            .and_then(|n| n.checked_mul(first.width / factor))
+            == Some(expected_merged);
 
     let (target_h, target_w) = if already_exact {
         (first.height, first.width)
@@ -130,13 +79,16 @@ fn append_video_frames(
             cfg.min_pixels,
             cfg.max_pixels,
         )?;
-        if expected_merged > 0 && grid_t * g.num_merged_tokens() != expected_merged {
+        let tokens = grid_t
+            .checked_mul(g.num_merged_tokens())
+            .context("video token count overflow")?;
+        if expected_merged > 0 && tokens != expected_merged {
             bail!(
                 "video {} frames {}x{} resized to {} merged tokens, expected {expected_merged}",
                 frames.len(),
                 first.width,
                 first.height,
-                grid_t * g.num_merged_tokens()
+                tokens
             );
         }
         (g.height, g.width)
@@ -151,7 +103,10 @@ fn append_video_frames(
         }
     }
 
-    let mut slice_refs: Vec<&RgbImage> = Vec::with_capacity(tp);
+    let mut slice_refs: Vec<&RgbImage> = Vec::new();
+    slice_refs
+        .try_reserve_exact(tp)
+        .context("allocating temporal slice")?;
     for t in 0..grid_t {
         slice_refs.clear();
         for dt in 0..tp {
@@ -192,28 +147,28 @@ pub fn prepare_media_step_batch(
     items: &[MediaStepItem<'_>],
     cfg: &PreprocessConfig,
 ) -> Result<PreparedVisionBatch> {
-    let patch_dim = cfg.temporal_patch_size * cfg.patch_size * cfg.patch_size * 3;
-    let m2 = cfg.merge_size * cfg.merge_size;
-    let factor = cfg
-        .patch_size
-        .checked_mul(cfg.merge_size)
-        .context("factor overflow")?;
-    if m2 == 0 || patch_dim == 0 || factor == 0 {
-        bail!("prepare_media_step_batch: invalid PreprocessConfig");
-    }
+    prepare_batch(items.iter().copied(), cfg)
+}
 
+fn prepare_batch<'a>(
+    items: impl Iterator<Item = MediaStepItem<'a>>,
+    cfg: &PreprocessConfig,
+) -> Result<PreparedVisionBatch> {
+    let geometry = cfg.geometry()?;
+    let factor = geometry.factor;
     let mut packed_rgb_u8 = Vec::new();
     let mut grids = Vec::new();
     let mut grid_hw = Vec::new();
     for item in items {
-        match *item {
+        match item {
             MediaStepItem::Image {
                 image,
                 expected_merged,
             } => {
                 let exact = image.height.is_multiple_of(factor)
                     && image.width.is_multiple_of(factor)
-                    && (image.height / factor) * (image.width / factor) == expected_merged;
+                    && (image.height / factor).checked_mul(image.width / factor)
+                        == Some(expected_merged);
                 let (gh, gw) = if exact {
                     pack_rgb_patches(
                         image,
@@ -283,8 +238,36 @@ pub fn prepare_media_step_batch(
         rope_sin: rope.sin,
         num_images: grids.len(),
         total_patches: rope.total_tokens,
-        total_merged_tokens: rope.total_tokens / m2,
-        patch_dim,
+        total_merged_tokens: rope.total_tokens / geometry.merge_area,
+        patch_dim: geometry.patch_dim,
         merge_grouped: cfg.merge_grouped,
     })
+}
+
+pub fn prepare_vision_batch(
+    images: &[RgbImage],
+    cfg: &PreprocessConfig,
+) -> Result<PreparedVisionBatch> {
+    prepare_batch(
+        images.iter().map(|image| MediaStepItem::Image {
+            image,
+            expected_merged: 0,
+        }),
+        cfg,
+    )
+}
+
+pub fn prepare_step_vision_batch(
+    images: &[(&RgbImage, usize)],
+    cfg: &PreprocessConfig,
+) -> Result<PreparedVisionBatch> {
+    prepare_batch(
+        images
+            .iter()
+            .map(|&(image, expected_merged)| MediaStepItem::Image {
+                image,
+                expected_merged,
+            }),
+        cfg,
+    )
 }

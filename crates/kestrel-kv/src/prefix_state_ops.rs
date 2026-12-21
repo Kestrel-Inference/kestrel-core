@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Kestrel v1.0 — Hybrid prefix cache slot allocation, cost/tier eviction, and checkpoint insertion.
 
-use super::HybridPrefixCache;
+use super::{CheckpointMeta, HybridPrefixCache};
 use crate::prefix_policy::{
     CheckpointTier, DetachedStateEviction, HybridCheckpointLevel, HybridPrefixEntry,
     HybridStateKind, RadixEvictionPolicy, boundary_len, prefill_cost_units,
@@ -262,7 +262,16 @@ impl HybridPrefixCache {
         state: HybridStateKind,
         tier: CheckpointTier,
     ) -> Vec<HybridStateKind> {
-        self.insert_checkpoint_with_meta(block_hash, token_count, state, tier, false, token_count)
+        self.insert_checkpoint_with_meta(
+            block_hash,
+            token_count,
+            state,
+            CheckpointMeta {
+                tier,
+                is_fork: false,
+                rebuild_tokens: token_count,
+            },
+        )
     }
 
     /// Inserts or replaces a hybrid checkpoint with full host-side FlashStates metadata (`is_fork`
@@ -272,15 +281,15 @@ impl HybridPrefixCache {
         block_hash: u64,
         token_count: usize,
         state: HybridStateKind,
-        tier: CheckpointTier,
-        is_fork: bool,
-        rebuild_tokens: usize,
+        meta: CheckpointMeta,
     ) -> Vec<HybridStateKind> {
-        if let HybridStateKind::StateSlot(slot) = state
-            && let Some(pos) = self.free_state_slots.iter().position(|&s| s == slot)
-        {
-            self.free_state_slots.remove(pos);
-        }
+        let CheckpointMeta {
+            tier,
+            is_fork,
+            rebuild_tokens,
+        } = meta;
+
+        self.claim_checkpoint(&state);
         let new_bytes = boundary_len(&state);
         if self.max_entries == 0
             || (self.max_boundary_bytes > 0 && new_bytes > self.max_boundary_bytes)
@@ -351,30 +360,7 @@ impl HybridPrefixCache {
         }
 
         while self.entries.len() >= self.max_entries {
-            let cur_periodic = self.periodic_count();
-            let victim = self
-                .evict_one_by_cost(|_, e| e.tier == CheckpointTier::Superseded)
-                .or_else(|| {
-                    (cur_periodic > self.periodic_reserve || tier == CheckpointTier::Periodic)
-                        .then(|| self.evict_one_by_cost(|_, e| e.tier == CheckpointTier::Periodic))
-                        .flatten()
-                })
-                .or_else(|| {
-                    (tier == CheckpointTier::Endpoint)
-                        .then(|| self.evict_one_by_cost(|_, _| true))
-                        .flatten()
-                })
-                .or_else(|| {
-                    (tier == CheckpointTier::Periodic
-                        && self.periodic_reserve > 0
-                        && cur_periodic < self.periodic_reserve)
-                        .then(|| {
-                            self.evict_one_by_cost(|_, e| {
-                                e.tier == CheckpointTier::Endpoint && !e.is_fork
-                            })
-                        })
-                        .flatten()
-                });
+            let victim = self.evict_for_checkpoint(tier);
             match victim {
                 Some(st) => evicted.push(st),
                 None => {
@@ -417,6 +403,40 @@ impl HybridPrefixCache {
             },
         );
         evicted
+    }
+
+    fn claim_checkpoint(&mut self, state: &HybridStateKind) {
+        if let HybridStateKind::StateSlot(slot) = state
+            && let Some(pos) = self.free_state_slots.iter().position(|s| s == slot)
+        {
+            self.free_state_slots.remove(pos);
+        }
+    }
+
+    fn evict_for_checkpoint(&mut self, tier: CheckpointTier) -> Option<HybridStateKind> {
+        let cur_periodic = self.periodic_count();
+        self.evict_one_by_cost(|_, e| e.tier == CheckpointTier::Superseded)
+            .or_else(|| {
+                (cur_periodic > self.periodic_reserve || tier == CheckpointTier::Periodic)
+                    .then(|| self.evict_one_by_cost(|_, e| e.tier == CheckpointTier::Periodic))
+                    .flatten()
+            })
+            .or_else(|| {
+                (tier == CheckpointTier::Endpoint)
+                    .then(|| self.evict_one_by_cost(|_, _| true))
+                    .flatten()
+            })
+            .or_else(|| {
+                (tier == CheckpointTier::Periodic
+                    && self.periodic_reserve > 0
+                    && cur_periodic < self.periodic_reserve)
+                    .then(|| {
+                        self.evict_one_by_cost(|_, e| {
+                            e.tier == CheckpointTier::Endpoint && !e.is_fork
+                        })
+                    })
+                    .flatten()
+            })
     }
 
     fn recycle_if_state_slot(&mut self, state: &HybridStateKind) {

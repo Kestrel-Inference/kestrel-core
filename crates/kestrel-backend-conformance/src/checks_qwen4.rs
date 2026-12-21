@@ -131,19 +131,19 @@ fn verify_hyper(ops: &Qwen4Ops, ctx: &Context, stream: &Stream, dtype: u32) -> R
         allocation_bytes(&[tokens as u64, hidden as u64], dtype)?,
     )?;
     let inject_out_buffer = allocate(ctx, allocation_bytes(&[tokens as u64, hc as u64], dtype)?)?;
-    let (expected_mixed, expected_inject) =
-        golden_qwen4::hyper_pre(&golden_qwen4::HyperPreGolden {
-            input: &input_values,
-            norm_weight: &norm_values,
-            down: &down_values,
-            up: &up_values,
-            inject: Some(&inject_values),
-            tokens,
-            hc,
-            hidden,
-            lowrank,
-            eps: 1e-5,
-        })?;
+    let golden = golden_qwen4::HyperPreGolden {
+        input: &input_values,
+        norm_weight: &norm_values,
+        down: &down_values,
+        up: &up_values,
+        inject: Some(&inject_values),
+        tokens,
+        hc,
+        hidden,
+        lowrank,
+        eps: 1e-5,
+    };
+    let (expected_mixed, expected_inject) = golden_qwen4::hyper_pre(&golden)?;
     {
         let input_view = dense_view(&input_buffer, dtype, &[tokens as u64, channel as u64])?;
         let norm_view = dense_view(&norm_buffer, dtype, &[channel as u64])?;
@@ -191,16 +191,8 @@ fn verify_hyper(ops: &Qwen4Ops, ctx: &Context, stream: &Stream, dtype: u32) -> R
         allocation_bytes(&[tokens as u64, hidden as u64], dtype)?,
     )?;
     let (expected_mixed_only, _) = golden_qwen4::hyper_pre(&golden_qwen4::HyperPreGolden {
-        input: &input_values,
-        norm_weight: &norm_values,
-        down: &down_values,
-        up: &up_values,
         inject: None,
-        tokens,
-        hc,
-        hidden,
-        lowrank,
-        eps: 1e-5,
+        ..golden
     })?;
     {
         let input_view = dense_view(&input_buffer, dtype, &[tokens as u64, channel as u64])?;
@@ -234,6 +226,17 @@ fn verify_hyper(ops: &Qwen4Ops, ctx: &Context, stream: &Stream, dtype: u32) -> R
         "hyper_connection_pre absent-inject mixed_out",
     )?;
 
+    verify_hyper_post(ops, ctx, stream, dtype, [tokens, hc, hidden])
+}
+
+fn verify_hyper_post(
+    ops: &Qwen4Ops,
+    ctx: &Context,
+    stream: &Stream,
+    dtype: u32,
+    [tokens, hc, hidden]: [usize; 3],
+) -> Result<(), String> {
+    let channel = hc * hidden;
     let residual_values = representable_values(7, tokens * channel);
     let block_values = representable_values(8, tokens * hidden);
     let inject_w_values = representable_values(9, tokens * hc);

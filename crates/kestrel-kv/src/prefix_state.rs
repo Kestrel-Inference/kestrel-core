@@ -15,6 +15,13 @@ pub use crate::prefix_policy::{
 };
 use crate::radix_cache::EvictedBlocks;
 
+/// Retention policy and reconstruction cost for a prefix checkpoint.
+pub struct CheckpointMeta {
+    pub tier: CheckpointTier,
+    pub is_fork: bool,
+    pub rebuild_tokens: usize,
+}
+
 #[path = "prefix_state_ops.rs"]
 mod prefix_state_ops;
 
@@ -65,10 +72,8 @@ impl HybridPrefixCache {
         max_entries: usize,
         max_boundary_bytes: usize,
     ) -> Self {
-        let free_state_slots = (0..state_checkpoint_slots)
-            .map(|o| state_slot_start + o as i32)
-            .collect();
-        // Reserve ~12.5% of large production state snapshot pools (`cap >= 64`) for interior
+        let free_state_slots = crate::slot_ids::free_ids(state_slot_start, state_checkpoint_slots);
+        let state_checkpoint_slots = free_state_slots.len(); // Reserve ~12.5% of large production state snapshot pools (`cap >= 64`) for interior
         // `Periodic` checkpoints so active `Endpoint` traffic never starves mid-prompt fallback
         // checkpoints to zero, while small/tight pools (`cap < 64`, e.g. `cap=17` at C=16) keep
         // full `Endpoint` capacity (`RSI-0076` / `RSI-0081`).

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Kestrel v1.0 — Unified Paged KV Block Pool backed by Pure-Rust Compressed RadixCache.
 
+mod slots;
+
 use std::collections::{HashMap, VecDeque};
 
 use anyhow::{Result, bail};
@@ -69,24 +71,34 @@ pub struct PagedKvPool {
 }
 
 impl PagedKvPool {
+    pub(crate) fn check_registration(&self, seq_id: u64) -> Result<()> {
+        if self.blocks.len() != self.num_blocks {
+            bail!("KV block count exceeds the physical i32 ID space");
+        }
+        if self.seqs.contains_key(&seq_id) {
+            bail!("sequence {seq_id} is already registered in PagedKvPool");
+        }
+        Ok(())
+    }
+
     pub fn new(num_blocks: usize, block_size: usize, enable_prefix_cache: bool) -> Self {
-        let mut blocks = Vec::with_capacity(num_blocks);
-        let mut free_unhashed = VecDeque::with_capacity(num_blocks);
-        for id in 0..num_blocks {
+        let free_unhashed = crate::slot_ids::free_ids(0, num_blocks);
+        let mut blocks = Vec::with_capacity(free_unhashed.len());
+        for _ in 0..free_unhashed.len() {
             blocks.push(PhysicalBlock {
                 ref_count: 0,
                 in_radix: false,
             });
-            free_unhashed.push_back(id as i32);
         }
         Self {
             num_blocks,
             block_size,
             enable_prefix_cache,
             dcp_size: 1,
+            free_unhashed_count: blocks.len(),
             blocks,
             free_unhashed_shards: vec![free_unhashed],
-            free_unhashed_count: num_blocks,
+
             radix: RadixCache::new(),
             hicache: None,
             pending_evict_ops: Vec::new(),
@@ -268,9 +280,7 @@ impl PagedKvPool {
         max_prefix_blocks: usize,
         lora_adapter_hash: u64,
     ) -> Result<PrefixMatch> {
-        if self.seqs.contains_key(&seq_id) {
-            bail!("sequence {seq_id} is already registered in PagedKvPool");
-        }
+        self.check_registration(seq_id)?;
 
         let mut block_table = Vec::new();
         let mut last_block_hash = root_prefix_seed(lora_adapter_hash);
@@ -465,87 +475,6 @@ impl PagedKvPool {
     /// Drains and returns all prefix block hashes evicted since the previous drain.
     pub fn take_evicted_hashes(&mut self) -> Vec<u64> {
         std::mem::take(&mut self.evicted_hashes)
-    }
-
-    /// Checks whether enough free/evictable blocks exist to append `num_new_tokens` to `seq_id`.
-    pub fn can_append(&self, seq_id: u64, num_new_tokens: usize) -> bool {
-        let Some(seq) = self.seqs.get(&seq_id) else {
-            return false;
-        };
-        let target_len = seq.committed_len + num_new_tokens;
-        let needed_blocks = div_ceil(target_len, self.block_size);
-        let extra = needed_blocks.saturating_sub(seq.block_table.len());
-        extra <= self.free_blocks()
-    }
-
-    /// Ensures blocks cover `start_pos..start_pos + count` (advancing `committed_len` when needed)
-    /// and appends their physical KV slot indices directly into `out` with zero temporary `Vec`.
-    pub fn ensure_slots_into(
-        &mut self,
-        seq_id: u64,
-        start_pos: usize,
-        count: usize,
-        out: &mut Vec<i32>,
-    ) -> Result<()> {
-        let Some(current_blocks) = self.seqs.get(&seq_id).map(|s| s.block_table.len()) else {
-            bail!("unknown sequence {seq_id} in PagedKvPool");
-        };
-        let end_pos = start_pos + count;
-        let extra = div_ceil(end_pos, self.block_size).saturating_sub(current_blocks);
-        let mut new_blocks = Vec::with_capacity(extra);
-        for offset in 0..extra {
-            match self.alloc_block_for_logical(current_blocks + offset) {
-                Ok(bid) => new_blocks.push(bid),
-                Err(e) => {
-                    new_blocks.into_iter().for_each(|id| self.release_block(id));
-                    return Err(e);
-                }
-            }
-        }
-        let Some(seq) = self.seqs.get_mut(&seq_id) else {
-            bail!("unknown sequence {seq_id} in PagedKvPool");
-        };
-        seq.block_table.extend(new_blocks);
-        seq.committed_len = seq.committed_len.max(end_pos);
-        let bs = self.block_size;
-        out.extend(
-            (start_pos..end_pos).map(|p| seq.block_table[p / bs] * bs as i32 + (p % bs) as i32),
-        );
-        Ok(())
-    }
-
-    /// Ensures blocks exist for `num_new_tokens` and returns their physical KV slot indices,
-    /// advancing `committed_len` by `num_new_tokens`.
-    pub fn append_slots(&mut self, seq_id: u64, num_new_tokens: usize) -> Result<Vec<i32>> {
-        let Some(start_len) = self.seqs.get(&seq_id).map(|s| s.committed_len) else {
-            bail!("unknown sequence {seq_id} in PagedKvPool");
-        };
-        let mut slots = Vec::with_capacity(num_new_tokens);
-        self.ensure_slots_into(seq_id, start_len, num_new_tokens, &mut slots)?;
-        Ok(slots)
-    }
-
-    /// Rolls back `seq_id`'s committed KV length to `new_len` (for example after a partial
-    /// MTP/DFlash2 speculative accept where trailing draft KV slots were rejected), releasing
-    /// any unhashed trailing physical blocks past `div_ceil(new_len, block_size)` back to the
-    /// free list while keeping RadixTree invariants intact.
-    pub fn rollback_seq_len(&mut self, seq_id: u64, new_len: usize) {
-        let mut freed_blocks = Vec::new();
-        if let Some(seq) = self.seqs.get_mut(&seq_id) {
-            if new_len >= seq.committed_len {
-                return;
-            }
-            let min_locked_len = seq.hashed_blocks * self.block_size;
-            let clamped_len = new_len.max(min_locked_len);
-            let needed_blocks = div_ceil(clamped_len, self.block_size).max(seq.hashed_blocks);
-            if seq.block_table.len() > needed_blocks {
-                freed_blocks.extend(seq.block_table.drain(needed_blocks..));
-            }
-            seq.committed_len = clamped_len;
-        }
-        for phys_id in freed_blocks {
-            self.release_block(phys_id);
-        }
     }
 
     /// Registers newly completed full text blocks of `seq_id` into the compressed RadixTree.

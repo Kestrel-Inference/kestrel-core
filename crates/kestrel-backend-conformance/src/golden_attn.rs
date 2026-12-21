@@ -2,6 +2,13 @@
 
 use crate::golden::get_f64;
 
+struct AttentionPosition {
+    token: usize,
+    seq_row: usize,
+    abs_pos: usize,
+    seq_len: usize,
+}
+
 pub(crate) struct PagedAttentionGolden<'a> {
     pub(crate) q: &'a [f32],
     pub(crate) k_cache: &'a [f32],
@@ -90,11 +97,15 @@ impl AttentionGeometry {
         &self,
         tables: &AttentionTables<'_>,
         out: &mut [f64],
-        token: usize,
-        seq_row: usize,
-        abs_pos: usize,
-        seq_len: usize,
+        position: AttentionPosition,
     ) -> Result<(), String> {
+        let AttentionPosition {
+            token,
+            seq_row,
+            abs_pos,
+            seq_len,
+        } = position;
+
         let upper = if self.causal { abs_pos + 1 } else { seq_len };
         let lower = match self.sliding_window {
             Some(window) => (abs_pos + 1).saturating_sub(window),
@@ -222,6 +233,75 @@ pub(crate) fn paged_attention(input: &PagedAttentionGolden<'_>) -> Result<Vec<f6
     let max_kv = max_blocks
         .checked_mul(block_size)
         .ok_or_else(|| String::from("paged_attention golden: max kv length overflows usize"))?;
+    let num_tokens = query_count(seq_lens, query_lens, max_kv)?;
+    let q_width = num_q_heads
+        .checked_mul(head_dim)
+        .ok_or_else(|| String::from("paged_attention golden: query width overflows usize"))?;
+    let out_len = num_tokens
+        .checked_mul(q_width)
+        .ok_or_else(|| String::from("paged_attention golden: output length overflows usize"))?;
+    if q.len() != out_len {
+        return Err(format!(
+            "paged_attention golden: q length {} != expected {out_len}",
+            q.len()
+        ));
+    }
+    let geometry = AttentionGeometry {
+        q_width,
+        num_blocks,
+        slot_stride,
+        block_stride,
+        group: num_q_heads / num_kv_heads,
+        block_size,
+        head_dim,
+        num_q_heads,
+        causal,
+        sliding_window,
+        softmax_scale,
+    };
+    let tables = AttentionTables {
+        q,
+        k_cache,
+        v_cache,
+        block_table,
+    };
+    let mut out = vec![0.0f64; out_len];
+
+    let mut token = 0;
+    for (seq, &length) in seq_lens.iter().enumerate() {
+        let seq_len = length as usize;
+        let query_len = query_lens.map_or(1, |lens| lens[seq] as usize);
+        let seq_row = seq
+            .checked_mul(max_blocks)
+            .ok_or_else(|| String::from("paged_attention golden: seq row overflows"))?;
+        for abs_pos in seq_len - query_len..seq_len {
+            geometry.attend_token(
+                &tables,
+                &mut out,
+                AttentionPosition {
+                    token,
+                    seq_row,
+                    abs_pos,
+                    seq_len,
+                },
+            )?;
+            token += 1;
+        }
+    }
+    if token != num_tokens {
+        return Err(String::from(
+            "paged_attention golden: token cursor mismatch after prefill",
+        ));
+    }
+    Ok(out)
+}
+
+fn query_count(
+    seq_lens: &[u32],
+    query_lens: Option<&[u32]>,
+    max_kv: usize,
+) -> Result<usize, String> {
+    let num_seqs = seq_lens.len();
     let num_tokens = if let Some(query_lens) = query_lens {
         if query_lens.len() != num_seqs {
             return Err(format!(
@@ -260,79 +340,7 @@ pub(crate) fn paged_attention(input: &PagedAttentionGolden<'_>) -> Result<Vec<f6
         }
         num_seqs
     };
-    let q_width = num_q_heads
-        .checked_mul(head_dim)
-        .ok_or_else(|| String::from("paged_attention golden: query width overflows usize"))?;
-    let out_len = num_tokens
-        .checked_mul(q_width)
-        .ok_or_else(|| String::from("paged_attention golden: output length overflows usize"))?;
-    if q.len() != out_len {
-        return Err(format!(
-            "paged_attention golden: q length {} != expected {out_len}",
-            q.len()
-        ));
-    }
-    let geometry = AttentionGeometry {
-        q_width,
-        num_blocks,
-        slot_stride,
-        block_stride,
-        group: num_q_heads / num_kv_heads,
-        block_size,
-        head_dim,
-        num_q_heads,
-        causal,
-        sliding_window,
-        softmax_scale,
-    };
-    let tables = AttentionTables {
-        q,
-        k_cache,
-        v_cache,
-        block_table,
-    };
-    let mut out = vec![0.0f64; out_len];
-    if let Some(query_lens) = query_lens {
-        let mut token = 0usize;
-        for seq in 0..num_seqs {
-            let seq_len = *seq_lens.get(seq).ok_or_else(|| {
-                String::from("paged_attention golden: seq_lens index out of range")
-            })? as usize;
-            let query_len = *query_lens.get(seq).ok_or_else(|| {
-                String::from("paged_attention golden: query_lens index out of range")
-            })? as usize;
-            let seq_row = seq
-                .checked_mul(max_blocks)
-                .ok_or_else(|| String::from("paged_attention golden: seq row overflows"))?;
-            for offset in 0..query_len {
-                let abs_pos = seq_len
-                    .checked_sub(query_len)
-                    .and_then(|value| value.checked_add(offset))
-                    .ok_or_else(|| {
-                        String::from("paged_attention golden: absolute position underflows")
-                    })?;
-                geometry.attend_token(&tables, &mut out, token, seq_row, abs_pos, seq_len)?;
-                token += 1;
-            }
-        }
-        if token != num_tokens {
-            return Err(String::from(
-                "paged_attention golden: token cursor mismatch after prefill",
-            ));
-        }
-    } else {
-        for seq in 0..num_seqs {
-            let seq_len = *seq_lens.get(seq).ok_or_else(|| {
-                String::from("paged_attention golden: seq_lens index out of range")
-            })? as usize;
-            let abs_pos = seq_len - 1;
-            let seq_row = seq
-                .checked_mul(max_blocks)
-                .ok_or_else(|| String::from("paged_attention golden: seq row overflows"))?;
-            geometry.attend_token(&tables, &mut out, seq, seq_row, abs_pos, seq_len)?;
-        }
-    }
-    Ok(out)
+    Ok(num_tokens)
 }
 
 #[cfg(test)]

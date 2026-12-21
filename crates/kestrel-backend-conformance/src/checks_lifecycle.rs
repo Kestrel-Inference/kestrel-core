@@ -152,8 +152,8 @@ fn exercise_pinned_host_offset(
     let mut host = ctx.alloc_pinned_host(16).map_err(|error| {
         format!("fanout context {context_index} alloc_pinned_host failed: {error}")
     })?;
-    for (offset, byte) in host.as_mut_slice().iter_mut().enumerate() {
-        *byte = seed.wrapping_add(offset as u8);
+    for (byte, value) in host.as_mut_slice().iter_mut().zip((0..=u8::MAX).cycle()) {
+        *byte = seed.wrapping_add(value);
     }
     let device = allocate(ctx, 24)?;
     ctx.copy_h2d(stream, host.as_slice(), &device, 4)

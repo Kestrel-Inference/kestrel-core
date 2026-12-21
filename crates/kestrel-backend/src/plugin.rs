@@ -471,14 +471,10 @@ fn release_open_plugin(api: &KestrelBackendApi, plugin_ptr: *mut KestrelPlugin) 
 
 fn first_missing_vtable_function(api: &KestrelBackendApi) -> Option<&'static str> {
     macro_rules! check_fields {
-        ($($field:ident),+ $(,)?) => {
-            $(
-                if api.$field.is_none() {
-                    return Some(stringify!($field));
-                }
-            )+
-        };
-    }
+ ($($field:ident),+ $(,)?) => {
+  [$( (api.$field.is_none(),stringify!($field)), )+].into_iter().find_map(|(missing,name)|missing.then_some(name))
+ };
+}
     check_fields!(
         plugin_release,
         plugin_device_count,
@@ -515,8 +511,7 @@ fn first_missing_vtable_function(api: &KestrelBackendApi) -> Option<&'static str
         argmax,
         sample,
         query_extension,
-    );
-    None
+    )
 }
 
 #[cfg(test)]

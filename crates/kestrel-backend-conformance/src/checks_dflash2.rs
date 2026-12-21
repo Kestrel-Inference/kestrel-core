@@ -164,7 +164,8 @@ fn verify_attention(
                 )?,
                 positions: dense_view(&position_buffer, KESTREL_DTYPE_UINT32, &[tokens as u64])?,
                 softmax_scale: scale,
-                window_left: geometry.window_left as u32,
+                window_left: u32::try_from(geometry.window_left)
+                    .map_err(|_| "DFlash window exceeds u32")?,
                 ring_size: fixture_dim(geometry.ring_size),
                 num_q_heads: fixture_dim(geometry.q_heads),
                 num_kv_heads: fixture_dim(geometry.kv_heads),
@@ -259,6 +260,10 @@ fn verify_topk(ctx: &Context, stream: &Stream, dtype: u32) -> Result<(), String>
     let actual_indices = decode_u32(&download_buffer(ctx, stream, &indices_buffer)?)?;
     check_u32_equal(&actual_indices, &expected_indices, "topk optional indices")?;
 
+    verify_wide_topk(ctx, stream, dtype)
+}
+
+fn verify_wide_topk(ctx: &Context, stream: &Stream, dtype: u32) -> Result<(), String> {
     let wide_vocab = 248320usize;
     let wide_rows = 2usize;
     let wide_k = 16usize;
@@ -344,37 +349,22 @@ fn verify_selector(
     let succ_values = representable_values(27, vocab * rank);
     let pred_weight = prepare_host_weight(ctx, dtype, &[vocab as u64, rank as u64], &pred_values)?;
     let succ_weight = prepare_host_weight(ctx, dtype, &[vocab as u64, rank as u64], &succ_values)?;
-    let buffers = SelectorBuffers {
-        hidden: upload_f32(ctx, stream, &hidden, dtype)?,
-        candidates: upload_bytes(ctx, stream, &encode_u32(&candidates))?,
-        unary: upload_f32(ctx, stream, &unary, KESTREL_DTYPE_F32)?,
-        proposals: ctx
-            .alloc_buffer(allocation_bytes(&[rows as u64], KESTREL_DTYPE_UINT32)?)
-            .map_err(|error| format!("alloc selector proposals failed: {error}"))?,
-        out_q: ctx
-            .alloc_buffer(allocation_bytes(
-                &[rows as u64, topk as u64],
-                KESTREL_DTYPE_F32,
-            )?)
-            .map_err(|error| format!("alloc selector out_q failed: {error}"))?,
-    };
+    let buffers = SelectorBuffers::upload(
+        ctx,
+        stream,
+        dtype,
+        [&hidden, &unary],
+        &candidates,
+        [rows, topk],
+    )?;
     let uniforms_values = [0.31_f32, 0.72, 0.13];
     let uniforms_buffer = upload_f32(ctx, stream, &uniforms_values, KESTREL_DTYPE_F32)?;
+    let random = Some(uniforms_values.as_slice());
     let cases = [
         (0.0_f32, None, false, "greedy"),
-        (1.0_f32, Some(uniforms_values.as_slice()), true, "sampling"),
-        (
-            0.5_f32,
-            Some(uniforms_values.as_slice()),
-            true,
-            "sampling cold",
-        ),
-        (
-            1.0_f32,
-            Some(uniforms_values.as_slice()),
-            false,
-            "sampling optional q",
-        ),
+        (1.0_f32, random, true, "sampling"),
+        (0.5_f32, random, true, "sampling cold"),
+        (1.0_f32, random, false, "sampling optional q"),
     ];
     for (temperature, uniforms, with_q, label) in cases {
         let inputs = Dflash2SelectorInputs {
@@ -460,6 +450,32 @@ fn verify_selector(
         }
     }
     Ok(())
+}
+
+impl SelectorBuffers {
+    fn upload(
+        ctx: &Context,
+        stream: &Stream,
+        dtype: u32,
+        [hidden, unary]: [&[f32]; 2],
+        candidates: &[u32],
+        [rows, topk]: [usize; 2],
+    ) -> Result<Self, String> {
+        Ok(Self {
+            hidden: upload_f32(ctx, stream, hidden, dtype)?,
+            candidates: upload_bytes(ctx, stream, &encode_u32(candidates))?,
+            unary: upload_f32(ctx, stream, unary, KESTREL_DTYPE_F32)?,
+            proposals: ctx
+                .alloc_buffer(allocation_bytes(&[rows as u64], KESTREL_DTYPE_UINT32)?)
+                .map_err(|error| format!("alloc selector proposals failed: {error}"))?,
+            out_q: ctx
+                .alloc_buffer(allocation_bytes(
+                    &[rows as u64, topk as u64],
+                    KESTREL_DTYPE_F32,
+                )?)
+                .map_err(|error| format!("alloc selector out_q failed: {error}"))?,
+        })
+    }
 }
 
 fn topk_available(ctx: &Context, stream: &Stream, dtype: u32) -> Result<bool, String> {

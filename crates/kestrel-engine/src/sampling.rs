@@ -8,6 +8,27 @@ use kestrel_backend_abi::KESTREL_DTYPE_UINT32;
 use crate::batch::ActiveSequence;
 use crate::types::EngineError;
 
+struct SampleOutput<'a> {
+    tokens_buffer: &'a mut Option<Buffer>,
+    host_bytes: &'a mut Vec<u8>,
+    tokens: &'a mut Vec<u32>,
+}
+
+struct LogitRows<'a> {
+    logits: &'a Buffer,
+    dtype: u32,
+    rows: usize,
+    vocab: usize,
+}
+
+struct RowParameters<'a> {
+    temperatures: &'a [f32],
+    top_p: &'a [f32],
+    top_k: &'a [u32],
+    seeds: &'a [u64],
+    min_p: &'a [f32],
+}
+
 const STACK_TOKEN_BYTES: usize = size_of::<[u32; 8]>();
 
 /// Reusable host and device scratch for `sample` calls. The device token
@@ -28,7 +49,7 @@ pub struct SampleScratch {
 impl SampleScratch {
     #[allow(
         clippy::too_many_arguments,
-        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+        reason = "Sampling parameters are independent row slices matching the device logits"
     )]
     pub fn sample_rows(
         &mut self,
@@ -51,20 +72,26 @@ impl SampleScratch {
             ..
         } = self;
         sample_rows_inner(
-            tokens_buffer,
-            host_bytes,
-            tokens,
+            SampleOutput {
+                tokens_buffer,
+                host_bytes,
+                tokens,
+            },
             context,
             stream,
-            logits,
-            dtype,
-            rows,
-            vocab,
-            temperatures,
-            top_p,
-            top_k,
-            seeds,
-            min_p,
+            LogitRows {
+                logits,
+                dtype,
+                rows,
+                vocab,
+            },
+            RowParameters {
+                temperatures,
+                top_p,
+                top_k,
+                seeds,
+                min_p,
+            },
         )?;
         Ok(tokens.as_slice())
     }
@@ -103,20 +130,26 @@ impl SampleScratch {
             min_p,
         } = self;
         sample_rows_inner(
-            tokens_buffer,
-            host_bytes,
-            tokens,
+            SampleOutput {
+                tokens_buffer,
+                host_bytes,
+                tokens,
+            },
             context,
             stream,
-            logits,
-            compute_dtype,
-            rows,
-            vocab,
-            temperatures.as_slice(),
-            top_p.as_slice(),
-            top_k.as_slice(),
-            seeds.as_slice(),
-            min_p.as_slice(),
+            LogitRows {
+                logits,
+                dtype: compute_dtype,
+                rows,
+                vocab,
+            },
+            RowParameters {
+                temperatures: temperatures.as_slice(),
+                top_p: top_p.as_slice(),
+                top_k: top_k.as_slice(),
+                seeds: seeds.as_slice(),
+                min_p: min_p.as_slice(),
+            },
         )?;
         Ok(tokens.as_slice())
     }
@@ -126,7 +159,7 @@ impl SampleScratch {
     /// sequence.
     #[allow(
         clippy::too_many_arguments,
-        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+        reason = "Repeated rows share thresholds while random draws depend on seed and row"
     )]
     pub fn sample_repeated(
         &mut self,
@@ -164,45 +197,57 @@ impl SampleScratch {
             min_p,
         } = self;
         sample_rows_inner(
-            tokens_buffer,
-            host_bytes,
-            tokens,
+            SampleOutput {
+                tokens_buffer,
+                host_bytes,
+                tokens,
+            },
             context,
             stream,
-            logits,
-            dtype,
-            rows,
-            vocab,
-            temperatures.as_slice(),
-            top_p.as_slice(),
-            top_k.as_slice(),
-            seeds.as_slice(),
-            min_p.as_slice(),
+            LogitRows {
+                logits,
+                dtype,
+                rows,
+                vocab,
+            },
+            RowParameters {
+                temperatures: temperatures.as_slice(),
+                top_p: top_p.as_slice(),
+                top_k: top_k.as_slice(),
+                seeds: seeds.as_slice(),
+                min_p: min_p.as_slice(),
+            },
         )?;
         Ok(tokens.as_slice())
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-)]
 fn sample_rows_inner(
-    tokens_buffer: &mut Option<Buffer>,
-    host_bytes: &mut Vec<u8>,
-    tokens: &mut Vec<u32>,
+    output: SampleOutput<'_>,
     context: &Context,
     stream: &Stream,
-    logits: &Buffer,
-    dtype: u32,
-    rows: usize,
-    vocab: usize,
-    temperatures: &[f32],
-    top_p: &[f32],
-    top_k: &[u32],
-    seeds: &[u64],
-    min_p: &[f32],
+    input: LogitRows<'_>,
+    params: RowParameters<'_>,
 ) -> Result<(), EngineError> {
+    let SampleOutput {
+        tokens_buffer,
+        host_bytes,
+        tokens,
+    } = output;
+    let LogitRows {
+        logits,
+        dtype,
+        rows,
+        vocab,
+    } = input;
+    let RowParameters {
+        temperatures,
+        top_p,
+        top_k,
+        seeds,
+        min_p,
+    } = params;
+
     tokens.clear();
     if rows == 0 {
         return Ok(());

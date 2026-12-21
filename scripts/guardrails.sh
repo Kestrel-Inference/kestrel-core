@@ -19,7 +19,11 @@ for repo in "${repos[@]}"; do
   (
     cd "$repo"
     echo "guardrails: $repo"
+    # The index still lists old paths during an unstaged module move.
     git ls-files --cached --others --exclude-standard -z -- '*.rs' |
+      while IFS= read -r -d '' source; do
+        if [[ -e "$source" || -L "$source" ]]; then printf '%s\0' "$source"; fi
+      done |
       xargs -0 -r awk 'FNR == 801 {print FILENAME ": exceeds 800 lines"; bad=1} END {exit bad}'
     git ls-files --cached --others --exclude-standard |
       awk '/\.(py|safetensors|gguf|qpack|dll|so|dylib|cubin|ptx)$/ { print "prohibited artifact: " $0;bad=1 } END {exit bad}'

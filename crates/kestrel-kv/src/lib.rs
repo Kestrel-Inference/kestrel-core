@@ -5,10 +5,11 @@ pub mod block_pool;
 mod block_pool_state;
 pub mod hicache;
 mod hicache_pool;
-pub mod hybrid_state_pool;
+mod hybrid_state_pool;
 pub mod prefix_policy;
 pub mod prefix_state;
 pub mod radix_cache;
+pub mod slot_ids;
 
 #[cfg(test)]
 mod state_unit_tests;
@@ -20,9 +21,9 @@ pub use hicache::{
 };
 pub use hybrid_state_pool::HybridStatePool;
 pub use prefix_state::{
-    CheckpointTier, DetachedStateEviction, HybridCacheTierMetrics, HybridCheckpointLevel,
-    HybridPrefixCache, HybridPrefixEntry, HybridStateKind, PrefixCacheStats, RadixEvictionPolicy,
-    SparseCheckpointPolicy,
+    CheckpointMeta, CheckpointTier, DetachedStateEviction, HybridCacheTierMetrics,
+    HybridCheckpointLevel, HybridPrefixCache, HybridPrefixEntry, HybridStateKind, PrefixCacheStats,
+    RadixEvictionPolicy, SparseCheckpointPolicy,
 };
 pub use radix_cache::{
     EvictedBlocks, NodeId, PrefixKey, PrefixToken, RadixCache, RadixMatch, UnitEvictionStats,

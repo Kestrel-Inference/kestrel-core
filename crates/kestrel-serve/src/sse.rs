@@ -2,27 +2,24 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
 
 use axum::body::{Body, Bytes};
 use axum::http::{StatusCode, header};
 use axum::response::Response;
 use futures::stream;
 use kestrel_chat::chat::ROLE_ASSISTANT;
-use kestrel_engine::{GenerateRequest, ThinkingBudget};
 use kestrel_model_protocol::{
-    OutputEvent, OutputParser, ParserOutput, ProtocolError, ToolCallDelta,
+    OutputEvent, OutputParser, ParserMode, ParserOutput, ProtocolError, ToolCallDelta,
 };
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::http::AppState;
+use crate::http::{AppState, PreparedGeneration};
 use crate::openai::{
     ApiError, FINISH_REASON_STOP, FINISH_REASON_TOOL_CALLS, OBJECT_TEXT_COMPLETION, Usage,
-    ValidatedGeneration, build_usage, chat_completion_id, completion_id, map_finish_reason,
-    unix_timestamp, validate_prompt,
+    build_usage, chat_completion_id, completion_id, map_finish_reason, unix_timestamp,
 };
-use crate::worker::{Job, JobResult};
+use crate::worker::JobResult;
 
 const SSE_CONTENT_TYPE: &str = "text/event-stream";
 const SSE_CACHE_CONTROL: &str = "no-cache";
@@ -31,12 +28,6 @@ const SSE_ENCODING_ERROR_FRAME: &str = "data: {\"error\":{\"message\":\"failed t
 const OBJECT_CHAT_COMPLETION_CHUNK: &str = "chat.completion.chunk";
 const ERROR_TYPE_SERVER: &str = "server_error";
 const TOOL_CALL_KIND_FUNCTION: &str = "function";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StreamKind {
-    Completion,
-    Chat,
-}
 
 struct StreamIdentity {
     id: String,
@@ -121,101 +112,39 @@ struct StreamErrorDetail<'a> {
     code: Option<()>,
 }
 
-pub(crate) async fn completion_stream(
+pub(crate) fn start_stream(
     state: &AppState,
-    prompt_ids: Vec<u32>,
-    generation: &ValidatedGeneration,
-    stop_tokens: Vec<u32>,
-    parser: Box<dyn OutputParser>,
+    prepared: PreparedGeneration,
 ) -> Result<Response, ApiError> {
-    start_stream(
-        state,
-        StreamKind::Completion,
-        prompt_ids,
-        generation,
-        stop_tokens,
-        None,
-        Vec::new(),
-        parser,
-    )
-    .await
-}
-
-pub(crate) async fn chat_completion_stream(
-    state: &AppState,
-    prompt_ids: Vec<u32>,
-    generation: &ValidatedGeneration,
-    stop_tokens: Vec<u32>,
-    thinking_budget: Option<ThinkingBudget>,
-    media: Vec<kestrel_engine::RequestMedia>,
-    parser: Box<dyn OutputParser>,
-) -> Result<Response, ApiError> {
-    start_stream(
-        state,
-        StreamKind::Chat,
-        prompt_ids,
-        generation,
-        stop_tokens,
-        thinking_budget,
-        media,
-        parser,
-    )
-    .await
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-)]
-async fn start_stream(
-    state: &AppState,
-    kind: StreamKind,
-    prompt_ids: Vec<u32>,
-    generation: &ValidatedGeneration,
-    stop_tokens: Vec<u32>,
-    thinking_budget: Option<ThinkingBudget>,
-    media: Vec<kestrel_engine::RequestMedia>,
-    parser: Box<dyn OutputParser>,
-) -> Result<Response, ApiError> {
-    let prompt_tokens = validate_prompt(&prompt_ids, generation, state.max_context)?;
-    let request = GenerateRequest {
-        prompt: prompt_ids,
-        max_new_tokens: generation.max_tokens,
-        sampling: generation.sampling.clone(),
-        stop_tokens,
-        session_id: generation.session_id,
-        thinking_budget,
-        media,
-    };
     let (token_tx, token_rx) = mpsc::unbounded_channel();
-    let (reply_tx, reply_rx) = oneshot::channel();
-    state
-        .service
-        .send(Job {
-            request,
-            token_tx: Some(token_tx),
-            reply: reply_tx,
-            enqueued_at: Instant::now(),
-        })
-        .map_err(|_| ApiError::internal("engine worker is unavailable"))?;
+    let kind = prepared.mode;
+    let prompt_tokens = prepared.prompt_tokens;
+    let include_usage = prepared.include_usage;
+    let pending = prepared.enqueue(state, Some(token_tx))?;
     let counter = state.counter.fetch_add(1, Ordering::Relaxed);
     let identity = StreamIdentity {
         id: match kind {
-            StreamKind::Completion => completion_id(counter),
-            StreamKind::Chat => chat_completion_id(counter),
+            ParserMode::Completion => completion_id(counter),
+            ParserMode::Chat => chat_completion_id(counter),
         },
         created: unix_timestamp(),
         model: state.model_name.to_string(),
     };
-    let stream_state = StreamState::new(
+    let stream_state = StreamState {
         kind,
         identity,
-        parser,
+        parser: pending.parser,
+        tool_calls_emitted: false,
         prompt_tokens,
-        generation.include_usage,
+        include_usage,
         token_rx,
-        reply_rx,
-    );
+        reply_rx: Some(pending.reply),
+        frames: VecDeque::new(),
+        sent_role: false,
+        awaiting_usage: false,
+        finished: false,
+        stopped: false,
+    };
     let body_stream = stream::unfold(stream_state, |mut state| async move {
         let frame = state.next_frame().await?;
         Some((Ok::<Bytes, std::io::Error>(Bytes::from(frame)), state))
@@ -229,7 +158,7 @@ async fn start_stream(
 }
 
 struct StreamState {
-    kind: StreamKind,
+    kind: ParserMode,
     identity: StreamIdentity,
     parser: Box<dyn OutputParser>,
     tool_calls_emitted: bool,
@@ -245,32 +174,6 @@ struct StreamState {
 }
 
 impl StreamState {
-    fn new(
-        kind: StreamKind,
-        identity: StreamIdentity,
-        parser: Box<dyn OutputParser>,
-        prompt_tokens: usize,
-        include_usage: bool,
-        token_rx: mpsc::UnboundedReceiver<u32>,
-        reply_rx: oneshot::Receiver<JobResult>,
-    ) -> Self {
-        Self {
-            kind,
-            identity,
-            parser,
-            tool_calls_emitted: false,
-            prompt_tokens,
-            include_usage,
-            token_rx,
-            reply_rx: Some(reply_rx),
-            frames: VecDeque::new(),
-            sent_role: false,
-            awaiting_usage: false,
-            finished: false,
-            stopped: false,
-        }
-    }
-
     async fn next_frame(&mut self) -> Option<String> {
         loop {
             if let Some(frame) = self.frames.pop_front() {
@@ -284,7 +187,7 @@ impl StreamState {
                 self.finish_pending_usage().await;
                 continue;
             }
-            if self.kind == StreamKind::Chat && !self.sent_role {
+            if self.kind == ParserMode::Chat && !self.sent_role {
                 self.sent_role = true;
                 self.push_chat_role_frame();
                 continue;
@@ -310,7 +213,7 @@ impl StreamState {
         let stopped = output.stopped;
         let has_tool_calls = output.has_tool_calls;
         self.emit_parser_output(output);
-        if has_tool_calls && self.kind == StreamKind::Chat {
+        if has_tool_calls && self.kind == ParserMode::Chat {
             self.tool_calls_emitted = true;
         }
         if stopped {
@@ -333,8 +236,8 @@ impl StreamState {
                         continue;
                     }
                     match self.kind {
-                        StreamKind::Chat => self.push_reasoning_frame(&text),
-                        StreamKind::Completion => self.push_content_frame(&text),
+                        ParserMode::Chat => self.push_reasoning_frame(&text),
+                        ParserMode::Completion => self.push_content_frame(&text),
                     }
                 }
                 OutputEvent::Content { text } => {
@@ -343,7 +246,7 @@ impl StreamState {
                     }
                 }
                 OutputEvent::ToolCalls { calls } => {
-                    if calls.is_empty() || self.kind != StreamKind::Chat {
+                    if calls.is_empty() || self.kind != ParserMode::Chat {
                         continue;
                     }
                     self.tool_calls_emitted = true;
@@ -397,7 +300,7 @@ impl StreamState {
         let stopped = self.stopped || final_output.stopped;
         let has_tool_calls = final_output.has_tool_calls;
         self.emit_parser_output(final_output);
-        if has_tool_calls && self.kind == StreamKind::Chat {
+        if has_tool_calls && self.kind == ParserMode::Chat {
             self.tool_calls_emitted = true;
         }
         if stopped {
@@ -456,7 +359,7 @@ impl StreamState {
 
     fn push_content_frame(&mut self, delta: &str) {
         let frame = match self.kind {
-            StreamKind::Completion => {
+            ParserMode::Completion => {
                 let chunk = CompletionStreamChunk {
                     id: &self.identity.id,
                     object: OBJECT_TEXT_COMPLETION,
@@ -472,7 +375,7 @@ impl StreamState {
                 };
                 encode_sse_frame(&chunk)
             }
-            StreamKind::Chat => {
+            ParserMode::Chat => {
                 let chunk = ChatStreamChunk {
                     id: &self.identity.id,
                     object: OBJECT_CHAT_COMPLETION_CHUNK,
@@ -498,7 +401,7 @@ impl StreamState {
 
     fn push_final_frame(&mut self, finish_reason: &'static str) {
         let frame = match self.kind {
-            StreamKind::Completion => {
+            ParserMode::Completion => {
                 let chunk = CompletionStreamChunk {
                     id: &self.identity.id,
                     object: OBJECT_TEXT_COMPLETION,
@@ -514,7 +417,7 @@ impl StreamState {
                 };
                 encode_sse_frame(&chunk)
             }
-            StreamKind::Chat => {
+            ParserMode::Chat => {
                 let chunk = ChatStreamChunk {
                     id: &self.identity.id,
                     object: OBJECT_CHAT_COMPLETION_CHUNK,
@@ -583,7 +486,7 @@ impl StreamState {
     fn push_usage_frame(&mut self, completion_tokens: usize) -> Result<(), ApiError> {
         let usage = build_usage(self.prompt_tokens, completion_tokens)?;
         let frame = match self.kind {
-            StreamKind::Completion => {
+            ParserMode::Completion => {
                 let chunk = CompletionStreamChunk {
                     id: &self.identity.id,
                     object: OBJECT_TEXT_COMPLETION,
@@ -594,7 +497,7 @@ impl StreamState {
                 };
                 encode_sse_frame(&chunk)
             }
-            StreamKind::Chat => {
+            ParserMode::Chat => {
                 let chunk = ChatStreamChunk {
                     id: &self.identity.id,
                     object: OBJECT_CHAT_COMPLETION_CHUNK,

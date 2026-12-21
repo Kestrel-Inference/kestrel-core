@@ -559,32 +559,7 @@ impl RadixCache {
         if max_entries == 0 || self.total_blocks == 0 {
             return Vec::new();
         }
-        let mut nodes: Vec<(bool, u64, u32, u64, NodeId)> = Vec::with_capacity(self.live_nodes);
-        for (nid, slot) in self.nodes.iter().enumerate() {
-            if nid == ROOT_ID {
-                continue;
-            }
-            let Some(node) = slot else {
-                continue;
-            };
-            if node.keys.is_empty() {
-                continue;
-            }
-            nodes.push((
-                node.lock_ref > 0,
-                node.last_access_tick,
-                node.lock_ref,
-                node.hit_count,
-                nid,
-            ));
-        }
-        nodes.sort_unstable_by(|a, b| {
-            b.0.cmp(&a.0)
-                .then_with(|| b.1.cmp(&a.1))
-                .then_with(|| b.2.cmp(&a.2))
-                .then_with(|| b.3.cmp(&a.3))
-        });
-
+        let nodes = self.ranked_hot_nodes();
         let mut out = Vec::with_capacity(max_entries.min(self.total_blocks));
         let mut idx = 0usize;
         while idx < nodes.len() && out.len() < max_entries {
@@ -642,6 +617,36 @@ impl RadixCache {
             idx = end;
         }
         out
+    }
+
+    fn ranked_hot_nodes(&self) -> Vec<(bool, u64, u32, u64, NodeId)> {
+        let mut nodes: Vec<(bool, u64, u32, u64, NodeId)> = Vec::with_capacity(self.live_nodes);
+        for (nid, slot) in self.nodes.iter().enumerate() {
+            if nid == ROOT_ID {
+                continue;
+            }
+            let Some(node) = slot else {
+                continue;
+            };
+            if node.keys.is_empty() {
+                continue;
+            }
+            nodes.push((
+                node.lock_ref > 0,
+                node.last_access_tick,
+                node.lock_ref,
+                node.hit_count,
+                nid,
+            ));
+        }
+        nodes.sort_unstable_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| b.2.cmp(&a.2))
+                .then_with(|| b.3.cmp(&a.3))
+        });
+
+        nodes
     }
 
     /// Returns up to `max_hashes` hottest L1-resident prefix block hashes ordered by recency/refcount.

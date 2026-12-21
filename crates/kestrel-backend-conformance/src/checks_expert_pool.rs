@@ -2,8 +2,8 @@
 
 use crate::harness::fixture_dim;
 use kestrel_backend::{
-    BackendError, Context, ExpertPool, ExpertPoolLayout, HostQuantKind, HostQuantMatrix, Plugin,
-    PreparedWeight, Stream, TensorView,
+    Context, ExpertPool, ExpertPoolLayout, HostQuantKind, HostQuantMatrix, MoeForwardCachedArgs,
+    MoeRouteArgs, Plugin, Stream, TensorView,
 };
 use kestrel_backend_abi::{
     KESTREL_DTYPE_F16, KESTREL_DTYPE_F32, KESTREL_DTYPE_UINT32, KESTREL_QUANT_BLOCK_SCALED,
@@ -11,7 +11,7 @@ use kestrel_backend_abi::{
 };
 
 use crate::checks_expert_pool_aux::verify_pool_and_cached;
-use crate::checks_expert_pool_util::{cached_with, prepare_dense, route_with};
+use crate::checks_expert_pool_util::prepare_dense;
 use crate::dtype::{decode_u32, encode_u32};
 use crate::golden_expert_pool::{dense_values, moe_route_golden, quant_matrix};
 use crate::harness::{
@@ -47,25 +47,26 @@ fn verify_route(ctx: &Context, stream: &Stream, dtype: u32) -> Result<(), String
 
     for norm_topk in [false, true] {
         let label = format!("moe_route norm={norm_topk}");
-        route_with(
-            ctx,
+        ctx.moe_route(
             stream,
-            dense_view(&hidden_buffer, dtype, &[tokens as u64, hidden as u64])?,
-            &router,
-            dense_view(
-                &idx_buffer,
-                KESTREL_DTYPE_UINT32,
-                &[tokens as u64, top_k as u64],
-            )?,
-            dense_view(
-                &prob_buffer,
-                KESTREL_DTYPE_F32,
-                &[tokens as u64, top_k as u64],
-            )?,
-            fixture_dim(experts),
-            fixture_dim(top_k),
-            fixture_dim(hidden),
-            norm_topk,
+            &kestrel_backend::MoeRouteArgs {
+                hidden: dense_view(&hidden_buffer, dtype, &[tokens as u64, hidden as u64])?,
+                router_weight: &router,
+                selected_idx: dense_view(
+                    &idx_buffer,
+                    KESTREL_DTYPE_UINT32,
+                    &[tokens as u64, top_k as u64],
+                )?,
+                selected_prob: dense_view(
+                    &prob_buffer,
+                    KESTREL_DTYPE_F32,
+                    &[tokens as u64, top_k as u64],
+                )?,
+                num_experts: fixture_dim(experts),
+                top_k: fixture_dim(top_k),
+                hidden_size: fixture_dim(hidden),
+                norm_topk_prob: norm_topk,
+            },
         )
         .map_err(|error| format!("{label} failed: {error}"))?;
         sync(stream)?;
@@ -73,8 +74,7 @@ fn verify_route(ctx: &Context, stream: &Stream, dtype: u32) -> Result<(), String
         let actual_prob = download_f32(ctx, stream, &prob_buffer, KESTREL_DTYPE_F32)?;
         let expected = moe_route_golden(
             &hidden_values,
-            tokens,
-            hidden,
+            [tokens, hidden],
             &router_values,
             experts,
             top_k,
@@ -98,17 +98,18 @@ fn verify_route(ctx: &Context, stream: &Stream, dtype: u32) -> Result<(), String
     let empty_hidden = upload_f32(ctx, stream, &[], dtype)?;
     let empty_idx = upload_bytes(ctx, stream, &encode_u32(&[]))?;
     let empty_prob = upload_f32(ctx, stream, &[], KESTREL_DTYPE_F32)?;
-    route_with(
-        ctx,
+    ctx.moe_route(
         stream,
-        dense_view(&empty_hidden, dtype, &[0, hidden as u64])?,
-        &router,
-        dense_view(&empty_idx, KESTREL_DTYPE_UINT32, &[0, top_k as u64])?,
-        dense_view(&empty_prob, KESTREL_DTYPE_F32, &[0, top_k as u64])?,
-        fixture_dim(experts),
-        fixture_dim(top_k),
-        fixture_dim(hidden),
-        false,
+        &kestrel_backend::MoeRouteArgs {
+            hidden: dense_view(&empty_hidden, dtype, &[0, hidden as u64])?,
+            router_weight: &router,
+            selected_idx: dense_view(&empty_idx, KESTREL_DTYPE_UINT32, &[0, top_k as u64])?,
+            selected_prob: dense_view(&empty_prob, KESTREL_DTYPE_F32, &[0, top_k as u64])?,
+            num_experts: fixture_dim(experts),
+            top_k: fixture_dim(top_k),
+            hidden_size: fixture_dim(hidden),
+            norm_topk_prob: false,
+        },
     )
     .map_err(|error| format!("moe_route zero tokens failed: {error}"))?;
     sync(stream)
@@ -127,6 +128,25 @@ fn verify_validation(
         down_cols: 2,
         quant_kind: HostQuantKind::W8PerChannel,
     };
+    verify_layout(ctx, layout)?;
+    let pool = ctx
+        .create_expert_pool(1, layout)
+        .map_err(|error| format!("create validation pool failed: {error}"))?;
+    verify_upload(ctx, stream, &pool, layout)?;
+    let foreign_ctx = plugin
+        .open_context(0)
+        .map_err(|error| format!("open foreign context failed: {error}"))?;
+    let foreign_stream = foreign_ctx
+        .create_stream()
+        .map_err(|error| format!("create foreign stream failed: {error}"))?;
+    let foreign_pool = foreign_ctx
+        .create_expert_pool(1, layout)
+        .map_err(|error| format!("create foreign pool failed: {error}"))?;
+    verify_route_errors(ctx, stream, &foreign_stream, dtype)?;
+    verify_cached_errors(ctx, stream, dtype, &pool, &foreign_pool)
+}
+
+fn verify_layout(ctx: &Context, layout: ExpertPoolLayout) -> Result<(), String> {
     for (bad_name, layout_value) in [
         (
             "create pool zero gate_up_rows",
@@ -182,9 +202,15 @@ fn verify_validation(
         ctx.create_expert_pool(1, w4_bad_down),
     )?;
 
-    let pool = ctx
-        .create_expert_pool(1, layout)
-        .map_err(|error| format!("create validation pool failed: {error}"))?;
+    Ok(())
+}
+
+fn verify_upload(
+    ctx: &Context,
+    stream: &Stream,
+    pool: &ExpertPool,
+    layout: ExpertPoolLayout,
+) -> Result<(), String> {
     let gate = quant_matrix(KESTREL_QUANT_PER_CHANNEL, 4, 4, 701)?;
     let down = quant_matrix(KESTREL_QUANT_PER_CHANNEL, 4, 2, 702)?;
     let good_gate = HostQuantMatrix {
@@ -247,6 +273,15 @@ fn verify_validation(
         zero_pool.upload(stream, 0, &good_gate, &good_down),
     )?;
 
+    Ok(())
+}
+
+fn verify_route_errors(
+    ctx: &Context,
+    stream: &Stream,
+    foreign_stream: &Stream,
+    dtype: u32,
+) -> Result<(), String> {
     // moe_route facade validation paths.
     let hidden = 4usize;
     let experts = 3usize;
@@ -275,141 +310,137 @@ fn verify_validation(
     let ok_prob = || -> Result<TensorView<'_>, String> {
         dense_view(&prob_buffer, KESTREL_DTYPE_F32, &[1, top_k as u64])
     };
-    for (label, num_experts, top_k_value, hidden_size) in [
-        (
-            "route zero num_experts",
-            0,
-            fixture_dim(top_k),
-            fixture_dim(hidden),
-        ),
-        (
-            "route zero top_k",
-            fixture_dim(experts),
-            0,
-            fixture_dim(hidden),
-        ),
-        (
-            "route top_k above num_experts",
-            fixture_dim(experts),
-            4,
-            fixture_dim(hidden),
-        ),
-        (
-            "route zero hidden_size",
-            fixture_dim(experts),
-            fixture_dim(top_k),
-            0,
-        ),
-    ] {
-        expect_client_invalid_argument(
-            label,
-            route_with(
-                ctx,
-                stream,
-                ok_hidden()?,
-                &router,
-                ok_idx()?,
-                ok_prob()?,
-                num_experts,
-                top_k_value,
-                hidden_size,
-                false,
-            ),
-        )?;
-    }
+    let valid = || -> Result<_, String> {
+        Ok(MoeRouteArgs {
+            hidden: ok_hidden()?,
+            router_weight: &router,
+            selected_idx: ok_idx()?,
+            selected_prob: ok_prob()?,
+            num_experts: fixture_dim(experts),
+            top_k: fixture_dim(top_k),
+            hidden_size: fixture_dim(hidden),
+            norm_topk_prob: false,
+        })
+    };
+    check_route_dims(ctx, stream, valid)?;
     expect_client_invalid_argument(
         "route wrong hidden shape",
-        route_with(
-            ctx,
+        ctx.moe_route(
             stream,
-            dense_view(&hidden_buffer, dtype, &[1, 3])?,
-            &router,
-            ok_idx()?,
-            ok_prob()?,
-            fixture_dim(experts),
-            fixture_dim(top_k),
-            fixture_dim(hidden),
-            false,
+            &MoeRouteArgs {
+                hidden: dense_view(&hidden_buffer, dtype, &[1, 3])?,
+                ..valid()?
+            },
         ),
     )?;
     let uint32_hidden = upload_bytes(ctx, stream, &encode_u32(&[0, 1, 2, 3]))?;
     expect_client_invalid_argument(
         "route non-float hidden dtype",
-        route_with(
-            ctx,
+        ctx.moe_route(
             stream,
-            dense_view(&uint32_hidden, KESTREL_DTYPE_UINT32, &[1, hidden as u64])?,
-            &router,
-            ok_idx()?,
-            ok_prob()?,
-            fixture_dim(experts),
-            fixture_dim(top_k),
-            fixture_dim(hidden),
-            false,
+            &MoeRouteArgs {
+                hidden: dense_view(&uint32_hidden, KESTREL_DTYPE_UINT32, &[1, hidden as u64])?,
+                ..valid()?
+            },
         ),
     )?;
     expect_client_invalid_argument(
         "route wrong selected_idx dtype",
-        route_with(
-            ctx,
+        ctx.moe_route(
             stream,
-            ok_hidden()?,
-            &router,
-            dense_view(&idx_buffer, KESTREL_DTYPE_F32, &[1, top_k as u64])?,
-            ok_prob()?,
-            fixture_dim(experts),
-            fixture_dim(top_k),
-            fixture_dim(hidden),
-            false,
+            &MoeRouteArgs {
+                selected_idx: dense_view(&idx_buffer, KESTREL_DTYPE_F32, &[1, top_k as u64])?,
+                ..valid()?
+            },
         ),
     )?;
     expect_client_invalid_argument(
         "route wrong selected_prob dtype",
-        route_with(
-            ctx,
+        ctx.moe_route(
             stream,
-            ok_hidden()?,
-            &router,
-            ok_idx()?,
-            dense_view(&prob_buffer, KESTREL_DTYPE_F16, &[1, top_k as u64])?,
-            fixture_dim(experts),
-            fixture_dim(top_k),
-            fixture_dim(hidden),
-            false,
+            &MoeRouteArgs {
+                selected_prob: dense_view(&prob_buffer, KESTREL_DTYPE_F16, &[1, top_k as u64])?,
+                ..valid()?
+            },
         ),
     )?;
     expect_client_invalid_argument(
         "route wrong selected_idx shape",
-        route_with(
-            ctx,
+        ctx.moe_route(
             stream,
-            ok_hidden()?,
-            &router,
-            dense_view(&idx_buffer, KESTREL_DTYPE_UINT32, &[1, 1])?,
-            ok_prob()?,
-            fixture_dim(experts),
-            fixture_dim(top_k),
-            fixture_dim(hidden),
-            false,
+            &MoeRouteArgs {
+                selected_idx: dense_view(&idx_buffer, KESTREL_DTYPE_UINT32, &[1, 1])?,
+                ..valid()?
+            },
         ),
     )?;
     let short_router = prepare_dense(ctx, dtype, 2, hidden, &router_values[..2 * hidden])?;
     expect_client_invalid_argument(
         "route router_weight shape mismatch",
-        route_with(
-            ctx,
+        ctx.moe_route(
             stream,
-            ok_hidden()?,
-            &short_router,
-            ok_idx()?,
-            ok_prob()?,
-            fixture_dim(experts),
-            fixture_dim(top_k),
-            fixture_dim(hidden),
-            false,
+            &MoeRouteArgs {
+                router_weight: &short_router,
+                ..valid()?
+            },
         ),
     )?;
 
+    expect_client_invalid_argument(
+        "route foreign stream",
+        ctx.moe_route(foreign_stream, &valid()?),
+    )?;
+    Ok(())
+}
+
+fn check_route_dims<'a>(
+    ctx: &Context,
+    stream: &Stream,
+    valid: impl Fn() -> Result<MoeRouteArgs<'a>, String>,
+) -> Result<(), String> {
+    let args = valid()?;
+    for (label, num_experts, top_k_value, hidden_size) in [
+        ("route zero num_experts", 0, args.top_k, args.hidden_size),
+        ("route zero top_k", args.num_experts, 0, args.hidden_size),
+        (
+            "route top_k above num_experts",
+            args.num_experts,
+            4,
+            args.hidden_size,
+        ),
+        ("route zero hidden_size", args.num_experts, args.top_k, 0),
+    ] {
+        expect_client_invalid_argument(
+            label,
+            ctx.moe_route(
+                stream,
+                &MoeRouteArgs {
+                    num_experts,
+                    top_k: top_k_value,
+                    hidden_size,
+                    ..valid()?
+                },
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+fn verify_cached_errors(
+    ctx: &Context,
+    stream: &Stream,
+    dtype: u32,
+    pool: &ExpertPool,
+    foreign_pool: &ExpertPool,
+) -> Result<(), String> {
+    let hidden = 4usize;
+    let experts = 3usize;
+    let top_k = 2usize;
+    let hidden_values = vec![1.0f32, 0.0, 0.0, 0.0];
+    let hidden_buffer = upload_f32(ctx, stream, &hidden_values, dtype)?;
+    let ok_hidden = || -> Result<TensorView<'_>, String> {
+        dense_view(&hidden_buffer, dtype, &[1, hidden as u64])
+    };
     // moe_forward_cached facade validation paths.
     let out_buffer = allocate(ctx, allocation_bytes(&[1, hidden as u64], dtype)?)?;
     let alt_dtype = alternative_float_dtype(dtype)?;
@@ -419,51 +450,6 @@ fn verify_validation(
     let selected_idx_buffer = upload_bytes(ctx, stream, &encode_u32(&idx_values))?;
     let selected_prob_buffer = upload_f32(ctx, stream, &prob_values, KESTREL_DTYPE_F32)?;
     let missing_slots = upload_bytes(ctx, stream, &encode_u32(&[u32::MAX, u32::MAX, u32::MAX]))?;
-    let shared_intermediate = 2usize;
-    let shared_up_values = dense_values(2 * shared_intermediate, hidden, 401);
-    let shared_down_values = dense_values(hidden, shared_intermediate, 402);
-    let shared_gate_values = dense_values(1, hidden, 403);
-    let shared_up = prepare_dense(
-        ctx,
-        dtype,
-        2 * shared_intermediate,
-        hidden,
-        &shared_up_values,
-    )?;
-    let shared_down = prepare_dense(ctx, dtype, hidden, shared_intermediate, &shared_down_values)?;
-    let shared_gate = prepare_dense(ctx, dtype, 1, hidden, &shared_gate_values)?;
-
-    let call_cached = |hidden_view: TensorView<'_>,
-                       out_view: TensorView<'_>,
-                       sel_idx_view: TensorView<'_>,
-                       sel_prob_view: TensorView<'_>,
-                       slots_view: TensorView<'_>,
-                       use_pool: &ExpertPool,
-                       up: Option<&PreparedWeight>,
-                       down_w: Option<&PreparedWeight>,
-                       gate_w: Option<&PreparedWeight>,
-                       intermediate: u32,
-                       shared_inter: u32|
-     -> Result<(), BackendError> {
-        cached_with(
-            ctx,
-            stream,
-            hidden_view,
-            out_view,
-            sel_idx_view,
-            sel_prob_view,
-            slots_view,
-            use_pool,
-            up,
-            down_w,
-            gate_w,
-            fixture_dim(experts),
-            fixture_dim(top_k),
-            intermediate,
-            shared_inter,
-            fixture_dim(hidden),
-        )
-    };
     let ok_out = || -> Result<TensorView<'_>, String> {
         dense_view(&out_buffer, dtype, &[1, hidden as u64])
     };
@@ -480,167 +466,161 @@ fn verify_validation(
     let ok_slots = || -> Result<TensorView<'_>, String> {
         dense_view(&missing_slots, KESTREL_DTYPE_UINT32, &[experts as u64])
     };
-
-    expect_client_invalid_argument(
-        "cached unpaired shared_gate_up",
-        call_cached(
-            ok_hidden()?,
-            ok_out()?,
-            ok_sel_idx()?,
-            ok_sel_prob()?,
-            ok_slots()?,
-            &pool,
-            Some(&shared_up),
-            None,
-            None,
-            2,
-            2,
-        ),
-    )?;
-    expect_client_invalid_argument(
-        "cached unpaired shared_down",
-        call_cached(
-            ok_hidden()?,
-            ok_out()?,
-            ok_sel_idx()?,
-            ok_sel_prob()?,
-            ok_slots()?,
-            &pool,
-            None,
-            Some(&shared_down),
-            None,
-            2,
-            2,
-        ),
-    )?;
-    expect_client_invalid_argument(
-        "cached shared_gate_weight without shared weights",
-        call_cached(
-            ok_hidden()?,
-            ok_out()?,
-            ok_sel_idx()?,
-            ok_sel_prob()?,
-            ok_slots()?,
-            &pool,
-            None,
-            None,
-            Some(&shared_gate),
-            2,
-            0,
-        ),
-    )?;
+    let valid = || -> Result<_, String> {
+        Ok(MoeForwardCachedArgs {
+            hidden: ok_hidden()?,
+            out: ok_out()?,
+            selected_idx: ok_sel_idx()?,
+            selected_prob: ok_sel_prob()?,
+            expert_slots: ok_slots()?,
+            pool,
+            shared_gate_up: None,
+            shared_down: None,
+            shared_gate_weight: None,
+            moe_intermediate_size: 2,
+            shared_intermediate_size: 0,
+            num_experts: fixture_dim(experts),
+            top_k: fixture_dim(top_k),
+            hidden_size: fixture_dim(hidden),
+        })
+    };
+    check_shared_experts(ctx, stream, dtype, valid)?;
     expect_client_invalid_argument(
         "cached out aliases hidden",
-        call_cached(
-            ok_hidden()?,
-            ok_hidden()?,
-            ok_sel_idx()?,
-            ok_sel_prob()?,
-            ok_slots()?,
-            &pool,
-            None,
-            None,
-            None,
-            2,
-            0,
+        ctx.moe_forward_cached(
+            stream,
+            &MoeForwardCachedArgs {
+                out: ok_hidden()?,
+                ..valid()?
+            },
         ),
     )?;
     expect_client_invalid_argument(
         "cached out dtype mismatch",
-        call_cached(
-            ok_hidden()?,
-            dense_view(&alt_out_buffer, alt_dtype, &[1, hidden as u64])?,
-            ok_sel_idx()?,
-            ok_sel_prob()?,
-            ok_slots()?,
-            &pool,
-            None,
-            None,
-            None,
-            2,
-            0,
+        ctx.moe_forward_cached(
+            stream,
+            &MoeForwardCachedArgs {
+                out: dense_view(&alt_out_buffer, alt_dtype, &[1, hidden as u64])?,
+                ..valid()?
+            },
         ),
     )?;
     expect_client_invalid_argument(
         "cached wrong expert_slots shape",
-        call_cached(
-            ok_hidden()?,
-            ok_out()?,
-            ok_sel_idx()?,
-            ok_sel_prob()?,
-            dense_view(&missing_slots, KESTREL_DTYPE_UINT32, &[2])?,
-            &pool,
-            None,
-            None,
-            None,
-            2,
-            0,
+        ctx.moe_forward_cached(
+            stream,
+            &MoeForwardCachedArgs {
+                expert_slots: dense_view(&missing_slots, KESTREL_DTYPE_UINT32, &[2])?,
+                ..valid()?
+            },
         ),
     )?;
     expect_client_invalid_argument(
         "cached wrong selected_idx shape",
-        call_cached(
-            ok_hidden()?,
-            ok_out()?,
-            dense_view(&selected_idx_buffer, KESTREL_DTYPE_UINT32, &[1, 1])?,
-            ok_sel_prob()?,
-            ok_slots()?,
-            &pool,
-            None,
-            None,
-            None,
-            2,
-            0,
+        ctx.moe_forward_cached(
+            stream,
+            &MoeForwardCachedArgs {
+                selected_idx: dense_view(&selected_idx_buffer, KESTREL_DTYPE_UINT32, &[1, 1])?,
+                ..valid()?
+            },
         ),
     )?;
     expect_client_invalid_argument(
         "cached wrong selected_prob shape",
-        call_cached(
-            ok_hidden()?,
-            ok_out()?,
-            ok_sel_idx()?,
-            dense_view(&selected_prob_buffer, KESTREL_DTYPE_F32, &[1, 1])?,
-            ok_slots()?,
-            &pool,
-            None,
-            None,
-            None,
-            2,
-            0,
+        ctx.moe_forward_cached(
+            stream,
+            &MoeForwardCachedArgs {
+                selected_prob: dense_view(&selected_prob_buffer, KESTREL_DTYPE_F32, &[1, 1])?,
+                ..valid()?
+            },
         ),
     )?;
     expect_client_invalid_argument(
         "cached zero intermediate",
-        call_cached(
-            ok_hidden()?,
-            ok_out()?,
-            ok_sel_idx()?,
-            ok_sel_prob()?,
-            ok_slots()?,
-            &pool,
-            None,
-            None,
-            None,
-            0,
-            0,
+        ctx.moe_forward_cached(
+            stream,
+            &MoeForwardCachedArgs {
+                moe_intermediate_size: 0,
+                ..valid()?
+            },
+        ),
+    )?;
+    check_cached_pools(ctx, stream, valid, foreign_pool)
+}
+
+fn check_shared_experts<'a>(
+    ctx: &Context,
+    stream: &Stream,
+    dtype: u32,
+    valid: impl Fn() -> Result<MoeForwardCachedArgs<'a>, String>,
+) -> Result<(), String> {
+    let hidden = 4usize;
+    let shared_intermediate = 2usize;
+    let shared_up_values = dense_values(2 * shared_intermediate, hidden, 401);
+    let shared_down_values = dense_values(hidden, shared_intermediate, 402);
+    let shared_gate_values = dense_values(1, hidden, 403);
+    let shared_up = prepare_dense(
+        ctx,
+        dtype,
+        2 * shared_intermediate,
+        hidden,
+        &shared_up_values,
+    )?;
+    let shared_down = prepare_dense(ctx, dtype, hidden, shared_intermediate, &shared_down_values)?;
+    let shared_gate = prepare_dense(ctx, dtype, 1, hidden, &shared_gate_values)?;
+
+    expect_client_invalid_argument(
+        "cached unpaired shared_gate_up",
+        ctx.moe_forward_cached(
+            stream,
+            &MoeForwardCachedArgs {
+                shared_gate_up: Some(&shared_up),
+                shared_intermediate_size: 2,
+                ..valid()?
+            },
+        ),
+    )?;
+    expect_client_invalid_argument(
+        "cached unpaired shared_down",
+        ctx.moe_forward_cached(
+            stream,
+            &MoeForwardCachedArgs {
+                shared_down: Some(&shared_down),
+                shared_intermediate_size: 2,
+                ..valid()?
+            },
+        ),
+    )?;
+    expect_client_invalid_argument(
+        "cached shared_gate_weight without shared weights",
+        ctx.moe_forward_cached(
+            stream,
+            &MoeForwardCachedArgs {
+                shared_gate_weight: Some(&shared_gate),
+                ..valid()?
+            },
         ),
     )?;
     expect_client_invalid_argument(
         "cached zero shared_intermediate with shared weights",
-        call_cached(
-            ok_hidden()?,
-            ok_out()?,
-            ok_sel_idx()?,
-            ok_sel_prob()?,
-            ok_slots()?,
-            &pool,
-            Some(&shared_up),
-            Some(&shared_down),
-            None,
-            2,
-            0,
+        ctx.moe_forward_cached(
+            stream,
+            &MoeForwardCachedArgs {
+                shared_gate_up: Some(&shared_up),
+                shared_down: Some(&shared_down),
+                ..valid()?
+            },
         ),
     )?;
+    Ok(())
+}
+
+fn check_cached_pools<'a>(
+    ctx: &Context,
+    stream: &Stream,
+    valid: impl Fn() -> Result<MoeForwardCachedArgs<'a>, String>,
+    foreign_pool: &ExpertPool,
+) -> Result<(), String> {
     let mismatch_pool = ctx
         .create_expert_pool(
             1,
@@ -655,67 +635,25 @@ fn verify_validation(
         .map_err(|error| format!("create mismatch pool failed: {error}"))?;
     expect_client_invalid_argument(
         "cached pool layout mismatch",
-        call_cached(
-            ok_hidden()?,
-            ok_out()?,
-            ok_sel_idx()?,
-            ok_sel_prob()?,
-            ok_slots()?,
-            &mismatch_pool,
-            None,
-            None,
-            None,
-            2,
-            0,
+        ctx.moe_forward_cached(
+            stream,
+            &MoeForwardCachedArgs {
+                pool: &mismatch_pool,
+                ..valid()?
+            },
         ),
     )?;
 
-    let foreign_ctx = plugin
-        .open_context(0)
-        .map_err(|error| format!("open foreign context failed: {error}"))?;
-    let foreign_stream = foreign_ctx
-        .create_stream()
-        .map_err(|error| format!("create foreign stream failed: {error}"))?;
-    let foreign_pool = foreign_ctx
-        .create_expert_pool(1, layout)
-        .map_err(|error| format!("create foreign pool failed: {error}"))?;
     expect_client_invalid_argument(
         "cached foreign-context pool",
-        call_cached(
-            ok_hidden()?,
-            ok_out()?,
-            ok_sel_idx()?,
-            ok_sel_prob()?,
-            ok_slots()?,
-            &foreign_pool,
-            None,
-            None,
-            None,
-            2,
-            0,
+        ctx.moe_forward_cached(
+            stream,
+            &MoeForwardCachedArgs {
+                pool: foreign_pool,
+                ..valid()?
+            },
         ),
     )?;
-    expect_client_invalid_argument(
-        "route foreign stream",
-        route_with(
-            ctx,
-            &foreign_stream,
-            ok_hidden()?,
-            &router,
-            ok_idx()?,
-            ok_prob()?,
-            fixture_dim(experts),
-            fixture_dim(top_k),
-            fixture_dim(hidden),
-            false,
-        ),
-    )?;
-    drop(foreign_pool);
-    drop(foreign_stream);
-    drop(foreign_ctx);
-    drop(mismatch_pool);
-    drop(pool);
-    drop(zero_pool);
     Ok(())
 }
 

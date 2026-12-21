@@ -9,7 +9,7 @@ use kestrel_engine::{
     EngineConfig, GenerateOutput, GenerateRequest, LoadedEngine, MEDIA_KIND_IMAGE, RequestMedia,
     SamplingParams, SpecDecodeStats,
 };
-use kestrel_model_protocol::{ChatMediaInfo, ModelProtocol, validate_chat_media_plans};
+use kestrel_model_protocol::{ChatMediaInfo, ModelInfo, ModelProtocol, validate_chat_media_plans};
 use serde_json::{Map, Value, json};
 
 use crate::cli_args::{
@@ -17,6 +17,8 @@ use crate::cli_args::{
 };
 use crate::stage_args::{StageSelection, resolve_stage_selection};
 use crate::streaming::{StreamingTextPrinter, StreamingTokenIdPrinter};
+
+const FALLBACK_CONTEXT_TOKENS: usize = 256;
 
 struct PreparedPrompt {
     tokens: Vec<u32>,
@@ -39,9 +41,10 @@ pub(crate) fn run_generate_command(args: &GenerateArgs) -> Result<()> {
         protocol,
         media,
     } = prepare_prompt(args, &options)?;
-    let config = build_engine_config(args)?;
-    let default_stops = default_stop_tokens(protocol.as_deref())?;
-    let request = build_generate_request(args, tokens, &default_stops, media);
+    let info = protocol.as_deref().map(ModelProtocol::info).transpose()?;
+    let config = build_engine_config(args, info.as_ref())?;
+    let default_stops = info.map_or_else(Vec::new, |info| info.stop_token_ids);
+    let request = build_generate_request(args, tokens, &default_stops, media, config.max_context)?;
     if args.stream {
         return run_streaming_engine(args, config, &request, protocol.as_deref(), &default_stops);
     }
@@ -86,24 +89,25 @@ fn build_generate_request(
     prompt_tokens: Vec<u32>,
     default_stop_tokens: &[u32],
     media: Vec<RequestMedia>,
-) -> GenerateRequest {
-    GenerateRequest {
+    max_context: usize,
+) -> Result<GenerateRequest> {
+    let prompt_len = prompt_tokens.len();
+    let remaining = max_context
+        .checked_sub(prompt_len)
+        .with_context(|| format!("prompt length {prompt_len} exceeds max_context {max_context}"))?;
+    let max_new_tokens = args.max_new_tokens.unwrap_or(remaining);
+    if max_new_tokens > remaining {
+        bail!("max_new_tokens {max_new_tokens} exceeds remaining context {remaining}");
+    }
+    Ok(GenerateRequest {
         prompt: prompt_tokens,
-        max_new_tokens: args.max_new_tokens,
+        max_new_tokens,
         sampling: build_sampling_params(args),
         stop_tokens: merge_stop_tokens(default_stop_tokens, &args.stop_tokens),
         session_id: 0,
         thinking_budget: None,
         media,
-    }
-}
-
-fn default_stop_tokens(protocol: Option<&dyn ModelProtocol>) -> Result<Vec<u32>> {
-    let Some(protocol) = protocol else {
-        return Ok(Vec::new());
-    };
-    let info = protocol.info().map_err(anyhow::Error::from)?;
-    Ok(info.stop_token_ids)
+    })
 }
 
 fn merge_stop_tokens(defaults: &[u32], explicit: &[u32]) -> Vec<u32> {
@@ -116,14 +120,26 @@ fn merge_stop_tokens(defaults: &[u32], explicit: &[u32]) -> Vec<u32> {
     merged
 }
 
-pub(crate) fn build_engine_config(args: &GenerateArgs) -> Result<EngineConfig> {
+fn build_engine_config(args: &GenerateArgs, info: Option<&ModelInfo>) -> Result<EngineConfig> {
+    let max_context = match info.map_or(0, |info| info.context_length) {
+        0 => args.max_context.unwrap_or(FALLBACK_CONTEXT_TOKENS),
+        length => {
+            let limit = usize::try_from(length).context("model context length exceeds usize")?;
+            args.max_context.map_or(limit, |budget| budget.min(limit))
+        }
+    };
+    if max_context == 0 {
+        bail!("--max-context must be greater than zero");
+    }
     build_engine_config_from_parts(
-        args.max_context,
-        args.max_sequences,
-        args.block_size,
+        crate::cli_args::EngineCapacity {
+            max_context,
+            max_sequences: args.max_sequences,
+            block_size: args.block_size,
+            kv_blocks: args.kv_blocks,
+            vram_reserve_mb: args.vram_reserve_mb,
+        },
         args.compute_dtype.as_deref(),
-        args.kv_blocks,
-        args.vram_reserve_mb,
         &args.model_options,
     )
 }

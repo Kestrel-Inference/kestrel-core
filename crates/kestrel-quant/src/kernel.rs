@@ -17,7 +17,6 @@ pub(crate) fn compute_expert_forward<G, D, E>(
     x: &[f32],
     out: &mut [f32],
     prob: f32,
-    intermediate: usize,
     gate_up_dot: G,
     down_dot: D,
     mid: &mut [f32],
@@ -26,6 +25,7 @@ where
     G: Fn(usize, &[f32]) -> Result<f32, E>,
     D: Fn(usize, &[f32]) -> Result<f32, E>,
 {
+    let intermediate = mid.len();
     for (d, mid_value) in mid.iter_mut().enumerate() {
         let gate = gate_up_dot(d, x)?;
         let up = gate_up_dot(intermediate + d, x)?;
@@ -44,7 +44,6 @@ pub(crate) fn compute_expert_forward_parallel<G, D, E>(
     x: &[f32],
     out: &mut [f32],
     prob: f32,
-    intermediate: usize,
     gate_up_dot: G,
     down_dot: D,
     mid: &mut [f32],
@@ -54,6 +53,7 @@ where
     D: Fn(usize, &[f32]) -> Result<f32, E> + Sync,
     E: Send,
 {
+    let intermediate = mid.len();
     mid.par_chunks_mut(PARALLEL_ROW_CHUNK)
         .enumerate()
         .try_for_each(|(chunk_index, chunk)| -> Result<(), E> {

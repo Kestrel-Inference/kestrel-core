@@ -356,3 +356,26 @@ fn commit_prefix_blocks_canonicalizes_duplicate_radix_blocks_and_reclaims_them()
     assert_eq!(pool.free_blocks(), scan_free(&pool));
     pool.radix.assert_invariants();
 }
+
+#[test]
+fn slot_limits_check_before_allocating_or_mutating() {
+    let mut pool = PagedKvPool::new(3, 4, false);
+    pool.register_sequence(9, &[1], false).unwrap();
+    let mut out = vec![99];
+    assert!(pool.ensure_slots_into(9, usize::MAX, 1, &mut out).is_err());
+    assert!(pool.append_slots(9, usize::MAX).is_err());
+    assert!(pool.append_slots(9, 13).is_err());
+    assert_eq!(pool.free_blocks(), 3);
+    assert_eq!(out, [99]);
+    assert_eq!(pool.append_slots(9, 1).unwrap(), [0]);
+    assert!(!pool.can_append(9, usize::MAX));
+}
+
+#[test]
+fn slot_limits_reject_incompatible_i32_geometry() {
+    let mut pool = PagedKvPool::new(3, 1 << 30, false);
+    pool.register_sequence(4, &[], false).unwrap();
+    assert!(!pool.can_append(4, 1));
+    assert!(pool.append_slots(4, 1).is_err());
+    assert_eq!(pool.free_blocks(), 3);
+}

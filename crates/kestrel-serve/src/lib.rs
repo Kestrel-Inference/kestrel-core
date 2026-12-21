@@ -28,7 +28,8 @@ pub use scheduler::{AdmissionWatermark, SchedulePolicy, SchedulerPolicyConfig};
 use crate::http::AppState;
 use crate::metrics::MetricsState;
 
-const DEFAULT_MAX_CONTEXT: usize = 2048;
+/// Context fallback when no model window is available.
+pub const DEFAULT_MAX_CONTEXT: usize = 2048;
 const DEFAULT_MAX_SEQUENCES: usize = 8;
 const DEFAULT_BLOCK_SIZE: usize = 16;
 const DEFAULT_POST_LOAD_VRAM_RESERVE_BYTES: u64 = 512 * 1024 * 1024;
@@ -157,15 +158,41 @@ fn protocol_info(protocol: &Arc<dyn ModelProtocol>) -> Result<ModelInfo, ServeEr
     })
 }
 
+enum ContextPolicy {
+    Configured,
+    Model,
+}
+
+impl ContextPolicy {
+    fn effective_context(self, configured: usize, declared: u64) -> usize {
+        match usize::try_from(declared) {
+            Ok(0) | Err(_) => configured,
+            Ok(tokens) => match self {
+                Self::Configured => configured.min(tokens),
+                Self::Model => tokens,
+            },
+        }
+    }
+}
+
 /// Starts the engine worker thread and returns the OpenAI-compatible router.
 ///
 /// Requests enter an unbounded queue drained in batches of at most `max_batch`;
 /// queue depth is not bounded and client disconnects do not cancel queued work.
 pub fn build_router(config: ServeConfig) -> Result<Router, ServeError> {
+    build_router_with_context(config, ContextPolicy::Configured)
+}
+
+fn build_router_with_context(
+    mut config: ServeConfig,
+    policy: ContextPolicy,
+) -> Result<Router, ServeError> {
     validate_config(&config)?;
     let protocol = load_protocol(&config)?;
     let model_info = protocol_info(&protocol)?;
-    let max_context = config.engine.max_context;
+    let max_context =
+        policy.effective_context(config.engine.max_context, model_info.context_length);
+    config.engine.max_context = max_context;
     let model_name: Arc<str> = Arc::from(config.model_name.as_str());
     let scheduler =
         SchedulerPolicyConfig::new(config.schedule_policy, config.schedule_conservativeness)
@@ -195,12 +222,16 @@ pub fn build_router(config: ServeConfig) -> Result<Router, ServeError> {
         .name("kestrel-engine-worker".to_string())
         .spawn(move || {
             worker::run(
-                stage_backends,
-                model_package,
-                model_dir,
-                engine,
-                max_batch,
-                scheduler,
+                worker::EngineSource {
+                    stage_backends,
+                    model_package,
+                    model_dir,
+                    engine_config: engine,
+                },
+                worker::BatchPolicy {
+                    max_batch,
+                    scheduler,
+                },
                 worker_metrics,
                 receiver,
                 ready_sender,
@@ -232,7 +263,21 @@ pub fn build_router(config: ServeConfig) -> Result<Router, ServeError> {
 }
 
 pub async fn serve(config: ServeConfig, host: &str, port: u16) -> Result<(), ServeError> {
-    let router = build_router(config)?;
+    listen(build_router(config)?, host, port).await
+}
+
+/// Uses the model's declared context window for both engine planning and HTTP
+/// admission. The configured context is only a fallback for missing metadata.
+pub async fn serve_with_model_context(
+    config: ServeConfig,
+    host: &str,
+    port: u16,
+) -> Result<(), ServeError> {
+    let router = build_router_with_context(config, ContextPolicy::Model)?;
+    listen(router, host, port).await
+}
+
+async fn listen(router: Router, host: &str, port: u16) -> Result<(), ServeError> {
     let listener = tokio::net::TcpListener::bind((host, port))
         .await
         .map_err(|error| ServeError::Bind(format!("failed to bind {host}:{port}: {error}")))?;
@@ -279,6 +324,33 @@ fn validate_config(config: &ServeConfig) -> Result<(), ServeError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn effective_window_respects_both_limits() {
+        assert_eq!(
+            super::ContextPolicy::Configured.effective_context(524_288, 1_048_576),
+            524_288
+        );
+        assert_eq!(
+            super::ContextPolicy::Configured.effective_context(1_048_576, 524_288),
+            524_288
+        );
+        assert_eq!(
+            super::ContextPolicy::Configured.effective_context(524_288, 0),
+            524_288
+        );
+    }
+
+    #[test]
+    fn automatic_window_uses_model_metadata_then_falls_back() {
+        use super::{ContextPolicy::Model, DEFAULT_MAX_CONTEXT};
+        assert_eq!(
+            Model.effective_context(DEFAULT_MAX_CONTEXT, 1_048_576),
+            1_048_576
+        );
+        assert_eq!(Model.effective_context(DEFAULT_MAX_CONTEXT, 0), 2048);
+        assert_eq!(Model.effective_context(DEFAULT_MAX_CONTEXT, 1024), 1024);
+    }
+
     use std::path::PathBuf;
 
     use kestrel_engine::{EngineConfig, StageBackend};

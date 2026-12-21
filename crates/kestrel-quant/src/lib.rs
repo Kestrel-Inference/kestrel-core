@@ -327,7 +327,7 @@ fn compute_expert_forward(
     let down_dot = |row: usize, input: &[f32]| -> Result<f32, QuantError> {
         Ok(down.dot_row_unchecked(row, input))
     };
-    kernel::compute_expert_forward(x, out, prob, down.cols, gate_up_dot, down_dot, mid)
+    kernel::compute_expert_forward(x, out, prob, gate_up_dot, down_dot, mid)
 }
 
 /// Parallel variant of [`compute_expert_forward`]: gate/up intermediate rows
@@ -348,7 +348,7 @@ fn compute_expert_forward_parallel(
     let down_dot = |row: usize, input: &[f32]| -> Result<f32, QuantError> {
         Ok(down.dot_row_unchecked(row, input))
     };
-    kernel::compute_expert_forward_parallel(x, out, prob, down.cols, gate_up_dot, down_dot, mid)
+    kernel::compute_expert_forward_parallel(x, out, prob, gate_up_dot, down_dot, mid)
 }
 
 /// SiLU activation `x * sigmoid(x)` in f32.

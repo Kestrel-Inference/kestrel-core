@@ -274,9 +274,11 @@ fn sglang_superseded_parent_demotion_and_fork_auto_promotion() {
         0x1000,
         195_888,
         HybridStateKind::StateSlot(s_long),
-        CheckpointTier::Endpoint,
-        false,
-        195_888,
+        CheckpointMeta {
+            tier: CheckpointTier::Endpoint,
+            is_fork: false,
+            rebuild_tokens: 195_888,
+        },
     );
 
     // Shared system prompt fork at 0xSYS (1,936 tokens, is_fork=true).
@@ -285,9 +287,11 @@ fn sglang_superseded_parent_demotion_and_fork_auto_promotion() {
         0x2000,
         1_936,
         HybridStateKind::StateSlot(s_sys),
-        CheckpointTier::Endpoint,
-        true,
-        1_936,
+        CheckpointMeta {
+            tier: CheckpointTier::Endpoint,
+            is_fork: true,
+            rebuild_tokens: 1_936,
+        },
     );
 
     // Fast multi-turn Agent runs 25 linear turns (3x pool capacity!) extending 0xA001 -> 0xA025.
@@ -300,9 +304,11 @@ fn sglang_superseded_parent_demotion_and_fork_auto_promotion() {
             cur_hash,
             tok_cnt,
             HybridStateKind::StateSlot(slot),
-            CheckpointTier::Endpoint,
-            false,
-            tok_cnt,
+            CheckpointMeta {
+                tier: CheckpointTier::Endpoint,
+                is_fork: false,
+                rebuild_tokens: tok_cnt,
+            },
         );
         cache.mark_parent_extended(prev_hash, cur_hash);
         prev_hash = cur_hash;
@@ -383,9 +389,11 @@ fn sglang_flashstates_state_cost_protects_long_endpoint_and_periodic_reserve() {
         0x1950,
         195_888,
         HybridStateKind::StateSlot(s_long),
-        CheckpointTier::Endpoint,
-        false,
-        195_888,
+        CheckpointMeta {
+            tier: CheckpointTier::Endpoint,
+            is_fork: false,
+            rebuild_tokens: 195_888,
+        },
     );
     for p in 1..=8usize {
         let sp = cache
@@ -395,9 +403,11 @@ fn sglang_flashstates_state_cost_protects_long_endpoint_and_periodic_reserve() {
             0xF000 + p as u64,
             p * 8_192,
             HybridStateKind::StateSlot(sp),
-            CheckpointTier::Periodic,
-            false,
-            8_192,
+            CheckpointMeta {
+                tier: CheckpointTier::Periodic,
+                is_fork: false,
+                rebuild_tokens: 8_192,
+            },
         );
     }
 
@@ -410,9 +420,11 @@ fn sglang_flashstates_state_cost_protects_long_endpoint_and_periodic_reserve() {
             0x50000 + i,
             2_048,
             HybridStateKind::StateSlot(s),
-            CheckpointTier::Endpoint,
-            false,
-            2_048,
+            CheckpointMeta {
+                tier: CheckpointTier::Endpoint,
+                is_fork: false,
+                rebuild_tokens: 2_048,
+            },
         );
     }
     assert!(
@@ -433,9 +445,11 @@ fn sglang_flashstates_state_cost_protects_long_endpoint_and_periodic_reserve() {
             0x90000 + i,
             195_888,
             HybridStateKind::StateSlot(s),
-            CheckpointTier::Endpoint,
-            false,
-            195_888,
+            CheckpointMeta {
+                tier: CheckpointTier::Endpoint,
+                is_fork: false,
+                rebuild_tokens: 195_888,
+            },
         );
     }
     assert!(
@@ -456,9 +470,11 @@ fn touch_resident_ancestors_fast_refreshes_arbitrary_split_forks_and_skips_super
         resident[120],
         121 * 16,
         HybridStateKind::StateSlot(s_fork),
-        CheckpointTier::Endpoint,
-        true,
-        121 * 16,
+        CheckpointMeta {
+            tier: CheckpointTier::Endpoint,
+            is_fork: true,
+            rebuild_tokens: 121 * 16,
+        },
     );
     // Superseded linear parent at 4,096 tokens (block 256 -> index 255).
     let s_sup = cache.alloc_checkpoint_slot().unwrap();
@@ -466,9 +482,11 @@ fn touch_resident_ancestors_fast_refreshes_arbitrary_split_forks_and_skips_super
         resident[255],
         256 * 16,
         HybridStateKind::StateSlot(s_sup),
-        CheckpointTier::Superseded,
-        false,
-        256 * 16,
+        CheckpointMeta {
+            tier: CheckpointTier::Superseded,
+            is_fork: false,
+            rebuild_tokens: 256 * 16,
+        },
     );
     // Periodic midpoint at 8,192 tokens (block 512 -> index 511).
     let s_per = cache.alloc_checkpoint_slot().unwrap();
@@ -476,9 +494,11 @@ fn touch_resident_ancestors_fast_refreshes_arbitrary_split_forks_and_skips_super
         resident[511],
         512 * 16,
         HybridStateKind::StateSlot(s_per),
-        CheckpointTier::Periodic,
-        false,
-        8_192,
+        CheckpointMeta {
+            tier: CheckpointTier::Periodic,
+            is_fork: false,
+            rebuild_tokens: 8_192,
+        },
     );
 
     let fork_tick_before = cache.get(resident[120]).unwrap().lru_tick;
@@ -507,9 +527,11 @@ fn eviction_policy_lru_vs_state_cost_and_checkpoint_levels() {
         0x1950,
         195_888,
         HybridStateKind::StateSlot(s0),
-        CheckpointTier::Endpoint,
-        false,
-        195_888,
+        CheckpointMeta {
+            tier: CheckpointTier::Endpoint,
+            is_fork: false,
+            rebuild_tokens: 195_888,
+        },
     );
     for i in 1..=4u64 {
         let s = lru.alloc_checkpoint_slot().unwrap();
@@ -517,9 +539,11 @@ fn eviction_policy_lru_vs_state_cost_and_checkpoint_levels() {
             0x2000 + i,
             2_048,
             HybridStateKind::StateSlot(s),
-            CheckpointTier::Endpoint,
-            false,
-            2_048,
+            CheckpointMeta {
+                tier: CheckpointTier::Endpoint,
+                is_fork: false,
+                rebuild_tokens: 2_048,
+            },
         );
     }
     assert!(

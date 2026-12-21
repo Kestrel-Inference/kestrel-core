@@ -7,6 +7,14 @@ use clap::{ArgAction, Args, Parser, Subcommand};
 use kestrel_backend_abi::{KESTREL_DTYPE_BF16, KESTREL_DTYPE_F16, KESTREL_DTYPE_F32};
 use serde_json::{Map, Value};
 
+pub(crate) struct EngineCapacity {
+    pub(crate) max_context: usize,
+    pub(crate) max_sequences: usize,
+    pub(crate) block_size: usize,
+    pub(crate) kv_blocks: Option<usize>,
+    pub(crate) vram_reserve_mb: Option<u64>,
+}
+
 #[derive(Debug, Parser)]
 #[command(name = "kestrel", version, about = "Kestrel inference CLI")]
 pub(crate) struct Cli {
@@ -116,8 +124,10 @@ pub(crate) struct GenerateArgs {
     /// Stream output as it is generated; token-ID prompts print one ID per line.
     #[arg(long)]
     pub(crate) stream: bool,
-    #[arg(long, default_value_t = 16)]
-    pub(crate) max_new_tokens: usize,
+    /// Output limit. Defaults to the remaining context after tokenization.
+    /// Raw IDs have no automatic stop tokens, so use --stop-token to stop early.
+    #[arg(long)]
+    pub(crate) max_new_tokens: Option<usize>,
     #[arg(long, default_value_t = 0.0)]
     pub(crate) temperature: f32,
     #[arg(long, default_value_t = 1.0)]
@@ -128,8 +138,10 @@ pub(crate) struct GenerateArgs {
     pub(crate) min_p: f32,
     #[arg(long, default_value_t = 0)]
     pub(crate) seed: u64,
-    #[arg(long, default_value_t = 256)]
-    pub(crate) max_context: usize,
+    /// Context budget, including the prompt. Defaults to the model window,
+    /// or 256 tokens for raw IDs and models without context metadata.
+    #[arg(long)]
+    pub(crate) max_context: Option<usize>,
     #[arg(long, default_value_t = 1)]
     pub(crate) max_sequences: usize,
     #[arg(long, default_value_t = 16)]
@@ -141,9 +153,9 @@ pub(crate) struct GenerateArgs {
     #[arg(long)]
     pub(crate) kv_blocks: Option<usize>,
     /// Minimum free VRAM after model load in MiB; 0 disables the post-load guard.
-    /// Also forwarded to model packages as the vramReserveBytes option.
-    #[arg(long, value_name = "MB", default_value_t = 512)]
-    pub(crate) vram_reserve_mb: u64,
+    /// Explicit values are forwarded as vramReserveBytes. Omit for package defaults.
+    #[arg(long, value_name = "MB")]
+    pub(crate) vram_reserve_mb: Option<u64>,
     /// Model package option as KEY=VALUE; repeatable. Values are forwarded as JSON strings.
     #[arg(long = "model-option", value_name = "KEY=VALUE", action = ArgAction::Append)]
     pub(crate) model_options: Vec<String>,
@@ -178,8 +190,10 @@ pub(crate) struct ServeArgs {
     pub(crate) host: String,
     #[arg(long, default_value_t = 18000)]
     pub(crate) port: u16,
-    #[arg(long, default_value_t = 2048)]
-    pub(crate) max_context: usize,
+    /// Context budget per sequence. Defaults to the model window, or 2048
+    /// tokens when the model does not declare a context length.
+    #[arg(long)]
+    pub(crate) max_context: Option<usize>,
     #[arg(long, default_value_t = 8)]
     pub(crate) max_sequences: usize,
     #[arg(long, default_value_t = 16)]
@@ -191,9 +205,9 @@ pub(crate) struct ServeArgs {
     #[arg(long)]
     pub(crate) kv_blocks: Option<usize>,
     /// Minimum free VRAM after model load in MiB; 0 disables the post-load guard.
-    /// Also forwarded to model packages as the vramReserveBytes option.
-    #[arg(long, value_name = "MB", default_value_t = 512)]
-    pub(crate) vram_reserve_mb: u64,
+    /// Explicit values are forwarded as vramReserveBytes. Omit for package defaults.
+    #[arg(long, value_name = "MB")]
+    pub(crate) vram_reserve_mb: Option<u64>,
     #[arg(long, default_value_t = 8)]
     pub(crate) max_batch: usize,
     /// Waiting-queue scheduling policy: lpm (longest prefix match) or fcfs.
@@ -281,28 +295,44 @@ pub(crate) fn parse_model_options(values: &[String]) -> Result<Map<String, Value
 /// post-load VRAM reserve budget forwarded as `vramReserveBytes` (in bytes).
 pub(crate) fn build_model_options(
     model_options: &[String],
-    vram_reserve_mb: u64,
+    vram_reserve_mb: Option<u64>,
 ) -> Result<Map<String, Value>> {
     let mut options = parse_model_options(model_options)?;
-    options.insert(
-        "vramReserveBytes".to_string(),
-        Value::String(vram_reserve_bytes(vram_reserve_mb)?.to_string()),
-    );
+    if let Some(mb) = vram_reserve_mb {
+        if options.contains_key("vramReserveBytes") {
+            bail!("--vram-reserve-mb conflicts with --model-option vramReserveBytes");
+        }
+        options.insert(
+            "vramReserveBytes".into(),
+            Value::String(vram_reserve_bytes(mb)?.to_string()),
+        );
+    }
     Ok(options)
 }
 
 /// Builds the generic host engine configuration shared by generate and serve.
 pub(crate) fn build_engine_config_from_parts(
-    max_context: usize,
-    max_sequences: usize,
-    block_size: usize,
+    capacity: EngineCapacity,
     compute_dtype: Option<&str>,
-    kv_blocks: Option<usize>,
-    vram_reserve_mb: u64,
     model_options: &[String],
 ) -> Result<kestrel_engine::EngineConfig> {
+    let EngineCapacity {
+        max_context,
+        max_sequences,
+        block_size,
+        kv_blocks,
+        vram_reserve_mb,
+    } = capacity;
+
     let compute_dtype = compute_dtype.map(parse_dtype).transpose()?;
-    let post_load_vram_reserve_bytes = vram_reserve_bytes(vram_reserve_mb)?;
+    let model_options = build_model_options(model_options, vram_reserve_mb)?;
+    let post_load_vram_reserve_bytes = match model_options.get("vramReserveBytes") {
+        Some(Value::String(raw)) => raw
+            .parse::<u64>()
+            .context("vramReserveBytes requires an unsigned byte count")?,
+        Some(_) => bail!("invalid vramReserveBytes"),
+        None => 512 << 20,
+    };
     Ok(kestrel_engine::EngineConfig {
         max_context,
         max_sequences,
@@ -310,7 +340,7 @@ pub(crate) fn build_engine_config_from_parts(
         compute_dtype,
         kv_blocks_override: kv_blocks,
         post_load_vram_reserve_bytes,
-        model_options: build_model_options(model_options, vram_reserve_mb)?,
+        model_options,
     })
 }
 

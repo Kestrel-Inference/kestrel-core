@@ -184,7 +184,7 @@ async fn completion_text_prompt_round_trips_through_fake_worker() {
     let requests = captured.lock().expect("lock captured requests");
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].prompt, vec![HELLO_ID]);
-    assert_eq!(requests[0].max_new_tokens, 16);
+    assert_eq!(requests[0].max_new_tokens, 31);
     assert_eq!(requests[0].sampling.temperature, 0.0);
     assert_eq!(requests[0].sampling.top_p, 1.0);
     assert_eq!(requests[0].sampling.top_k, 0);
@@ -782,4 +782,16 @@ async fn tokenize_endpoint_accepts_prompt_or_messages_and_validates_shape() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn large_agent_body_respects_the_configured_window() {
+    let directory = test_model_dir();
+    let data = json!({"prompt":"hello","padding":"x".repeat(2<<20)});
+    for (limit, expected) in [(2048, StatusCode::BAD_REQUEST), (524288, StatusCode::OK)] {
+        let (state, _receiver) = test_state(&directory, limit);
+        let router = build_router_with_state(state);
+        let (status, _) = send_json(&router, post_json("/tokenize", &data)).await;
+        assert_eq!(status, expected);
+    }
 }

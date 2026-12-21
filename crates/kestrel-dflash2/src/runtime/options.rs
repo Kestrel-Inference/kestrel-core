@@ -11,10 +11,8 @@ pub const DENSE_QUANT_ENV: &str = "KESTREL_DFLASH2_DENSE_QUANT";
 /// Generic dense storage policy for DFlash2 draft rank-2 matrices that feed
 /// backend `gemm`.
 ///
-/// Norms, conv base kernels, and selector codebooks stay dense regardless of
-/// this option: the former are 1-D/3-D buffers consumed as compute-dtype views,
-/// and the latter are small random-access tables consumed by the
-/// `dflash2_selector` op.
+/// Norms and convolution kernels remain dense. Packed NVFP4 sidecars
+/// apply this policy to selector codebooks too. Legacy codebooks remain dense.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DraftDenseQuant {
     /// Compute-dtype dense storage (`none`).
@@ -55,6 +53,14 @@ impl Default for DraftLoadOptions {
 }
 
 impl DraftLoadOptions {
+    pub(super) fn codebook_mode(self, packed: bool) -> DraftDenseQuant {
+        if packed {
+            self.dense
+        } else {
+            DraftDenseQuant::Native
+        }
+    }
+
     pub const fn new(dense: DraftDenseQuant) -> Self {
         Self { dense }
     }
@@ -142,5 +148,22 @@ mod tests {
             DraftDenseQuant::W8
         );
         assert!(DraftLoadOptions::resolve(None, Some("bad")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod selector_tests {
+    use super::{DraftDenseQuant, DraftLoadOptions};
+    #[test]
+    fn packed_selector_uses_the_planned_precision() {
+        for mode in [
+            DraftDenseQuant::W8,
+            DraftDenseQuant::W4,
+            DraftDenseQuant::Native,
+        ] {
+            let options = DraftLoadOptions::new(mode);
+            assert_eq!(options.codebook_mode(true), mode);
+            assert_eq!(options.codebook_mode(false), DraftDenseQuant::Native);
+        }
     }
 }

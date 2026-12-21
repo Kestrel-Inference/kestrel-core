@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 
 use crate::block_pool::{PagedKvPool, PrefixMatch, SequenceKvState};
 use crate::hicache::{
@@ -12,6 +12,13 @@ use crate::hicache::{
     L2HostHiCache, PrefixL2Match,
 };
 use crate::radix_cache::{PrefixKey, root_prefix_seed};
+
+struct PrefixLookup<'a> {
+    key: &'a PrefixKey,
+    total_tokens: usize,
+    max_prefix_blocks: usize,
+    lora_adapter_hash: u64,
+}
 
 impl PagedKvPool {
     /// Enables the bounded L2 CPU host HiCache backing evicted L1 KV blocks & state snapshots.
@@ -216,10 +223,12 @@ impl PagedKvPool {
         };
         self.register_sequence_with_l2_key_for_lora(
             seq_id,
-            &key,
-            prompt_tokens.len(),
-            max_match,
-            lora_adapter_hash,
+            PrefixLookup {
+                key: &key,
+                total_tokens: prompt_tokens.len(),
+                max_prefix_blocks: max_match,
+                lora_adapter_hash,
+            },
             |_| None,
         )
     }
@@ -240,30 +249,34 @@ impl PagedKvPool {
     {
         self.register_sequence_with_l2_key_for_lora(
             seq_id,
-            key,
-            total_tokens,
-            max_prefix_blocks,
-            0,
+            PrefixLookup {
+                key,
+                total_tokens,
+                max_prefix_blocks,
+                lora_adapter_hash: 0,
+            },
             state_dst_slot_for_hash,
         )
     }
 
     /// LoRA-isolated variant of [`Self::register_sequence_with_l2_key`].
-    pub fn register_sequence_with_l2_key_for_lora<F>(
+    fn register_sequence_with_l2_key_for_lora<F>(
         &mut self,
         seq_id: u64,
-        key: &PrefixKey,
-        total_tokens: usize,
-        max_prefix_blocks: usize,
-        lora_adapter_hash: u64,
+        lookup: PrefixLookup<'_>,
         mut state_dst_slot_for_hash: F,
     ) -> Result<(PrefixMatch, Vec<HiCachePrefetchOp>)>
     where
         F: FnMut(u64) -> Option<usize>,
     {
-        if self.seqs.contains_key(&seq_id) {
-            bail!("sequence {seq_id} is already registered in PagedKvPool");
-        }
+        let PrefixLookup {
+            key,
+            total_tokens,
+            max_prefix_blocks,
+            lora_adapter_hash,
+        } = lookup;
+
+        self.check_registration(seq_id)?;
 
         let mut block_table = Vec::new();
         let mut last_block_hash = root_prefix_seed(lora_adapter_hash);
@@ -289,73 +302,26 @@ impl PagedKvPool {
                 }
 
                 // 2. Restore contiguous L2 warm tail blocks into freshly allocated L1 blocks.
-                let mut restored_keys = Vec::new();
-                let mut restored_blocks = Vec::new();
-                let l2_candidates: Vec<u64> = if l1_matched < max_match
-                    && let Some(ref mut l2) = self.hicache
-                {
-                    let mut cands = Vec::new();
-                    for &h in &key.as_slice()[l1_matched..max_match] {
-                        if l2.contains(h) {
-                            l2.touch(h);
-                            cands.push(h);
-                        } else {
-                            break;
+                let (restored_keys, restored_blocks) = self.restore_l2_tail(
+                    &key.as_slice()[l1_matched..max_match],
+                    &mut block_table,
+                    &mut prefetch_ops,
+                    &mut state_dst_slot_for_hash,
+                );
+                if !restored_keys.is_empty() {
+                    let (end_node, adopted) =
+                        self.radix
+                            .insert_from(radix_leaf, &restored_keys, &restored_blocks, true);
+                    for (&phys_id, &was_adopted) in restored_blocks.iter().zip(adopted.iter()) {
+                        if was_adopted {
+                            self.blocks[phys_id as usize].in_radix = true;
                         }
                     }
-                    cands
-                } else {
-                    Vec::new()
-                };
-
-                if !l2_candidates.is_empty() {
-                    for h in l2_candidates {
-                        // Leave at least 1 free L1 block for the uncached prompt tail token.
-                        if self.free_blocks() <= 1 {
-                            break;
-                        }
-                        let still_in_l2 = self.hicache.as_ref().is_some_and(|l2| l2.contains(h));
-                        if !still_in_l2 {
-                            break;
-                        }
-                        let Ok(dst_l1) = self.alloc_block_for_logical(block_table.len()) else {
-                            break;
-                        };
-                        let dst_state = state_dst_slot_for_hash(h);
-                        let op_opt = self
-                            .hicache
-                            .as_mut()
-                            .and_then(|l2| l2.plan_prefetch(h, dst_l1 as usize, dst_state));
-                        if let Some(op) = op_opt {
-                            restored_keys.push(h);
-                            restored_blocks.push(dst_l1);
-                            block_table.push(dst_l1);
-                            prefetch_ops.push(op);
-                        } else {
-                            self.release_block(dst_l1);
-                            break;
-                        }
-                    }
-
-                    if !restored_keys.is_empty() {
-                        let (end_node, adopted) = self.radix.insert_from(
-                            radix_leaf,
-                            &restored_keys,
-                            &restored_blocks,
-                            true,
-                        );
-                        for (&phys_id, &was_adopted) in restored_blocks.iter().zip(adopted.iter()) {
-                            if was_adopted {
-                                self.blocks[phys_id as usize].in_radix = true;
-                            }
-                        }
-                        radix_leaf = end_node;
-                        if let Some(&last_h) = restored_keys.last() {
-                            last_block_hash = last_h;
-                        }
+                    radix_leaf = end_node;
+                    if let Some(&last_h) = restored_keys.last() {
+                        last_block_hash = last_h;
                     }
                 }
-
                 matched_blocks = l1_matched + restored_blocks.len();
                 self.prefix_hits += matched_blocks as u64;
                 self.prefix_lookups +=
@@ -383,6 +349,56 @@ impl PagedKvPool {
             },
             prefetch_ops,
         ))
+    }
+
+    fn restore_l2_tail(
+        &mut self,
+        tail: &[u64],
+        block_table: &mut Vec<i32>,
+        prefetch_ops: &mut Vec<HiCachePrefetchOp>,
+        state_dst_slot_for_hash: &mut impl FnMut(u64) -> Option<usize>,
+    ) -> (Vec<u64>, Vec<i32>) {
+        let mut restored_keys = Vec::new();
+        let mut restored_blocks = Vec::new();
+        let Some(l2) = self.hicache.as_mut() else {
+            return (restored_keys, restored_blocks);
+        };
+        let mut candidates = Vec::new();
+        for &hash in tail {
+            if !l2.contains(hash) {
+                break;
+            }
+            l2.touch(hash);
+            candidates.push(hash);
+        }
+        for h in candidates {
+            // Leave at least 1 free L1 block for the uncached prompt tail token.
+            if self.free_blocks() <= 1 {
+                break;
+            }
+            let still_in_l2 = self.hicache.as_ref().is_some_and(|l2| l2.contains(h));
+            if !still_in_l2 {
+                break;
+            }
+            let Ok(dst_l1) = self.alloc_block_for_logical(block_table.len()) else {
+                break;
+            };
+            let dst_state = state_dst_slot_for_hash(h);
+            let op_opt = self
+                .hicache
+                .as_mut()
+                .and_then(|l2| l2.plan_prefetch(h, dst_l1 as usize, dst_state));
+            if let Some(op) = op_opt {
+                restored_keys.push(h);
+                restored_blocks.push(dst_l1);
+                block_table.push(dst_l1);
+                prefetch_ops.push(op);
+            } else {
+                self.release_block(dst_l1);
+                break;
+            }
+        }
+        (restored_keys, restored_blocks)
     }
 
     /// Returns up to `max_hashes` hottest resident L1 + L2 prefix block hashes ordered by

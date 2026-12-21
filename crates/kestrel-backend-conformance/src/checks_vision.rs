@@ -32,8 +32,8 @@ fn verify_normalize_patchify(
     let patch_size = 2usize;
     let temporal = 2usize;
     let patch_dim = temporal * patch_size * patch_size * 3;
-    let bytes: Vec<u8> = (0..num_patches * patch_dim)
-        .map(|index| ((index * 37 + 11) % 256) as u8)
+    let bytes: Vec<u8> = std::iter::successors(Some(11u8), |byte| Some(byte.wrapping_add(37)))
+        .take(num_patches * patch_dim)
         .collect();
     let mean = [0.48145466f32, 0.4578275, 0.40821073];
     let std = [0.26862954f32, 0.261_302_6, 0.275_777_1];
@@ -70,8 +70,13 @@ fn verify_normalize_patchify(
         .map_err(|error| format!("normalize_patchify flags {flags} failed: {error}"))?;
         sync(stream)?;
         let actual = download_f32(ctx, stream, &dst, dtype)?;
-        let expected =
-            normalize_patchify_golden(&bytes, num_patches, patch_size, temporal, mean, std, flags);
+        let expected = normalize_patchify_golden(
+            &bytes,
+            [num_patches, patch_size, temporal],
+            mean,
+            std,
+            flags,
+        );
         compare_close(
             &actual,
             &expected,
@@ -241,12 +246,16 @@ fn verify_rope_2d(
         let (expected_q, expected_k) = rope_2d_golden(
             &q_values,
             &k_values,
-            &cos_values,
-            &sin_values,
+            crate::golden_vision::RotaryTables {
+                cos: &cos_values,
+                sin: &sin_values,
+            },
             tokens,
-            q_heads,
-            k_heads,
-            head_dim,
+            crate::golden_vision::AttentionHeads {
+                num_q_heads: q_heads,
+                num_kv_heads: k_heads,
+                head_dim,
+            },
             neox,
         );
         compare_close(
@@ -310,7 +319,19 @@ fn verify_varlen_sdpa(
         sync(stream)?;
         let actual = download_f32(ctx, stream, &out, dtype)?;
         let expected = varlen_sdpa_golden(
-            &q_values, &k_values, &v_values, &cu, nq, nkv, head_dim, scale, causal,
+            crate::golden_vision::AttentionInputs {
+                q: &q_values,
+                k: &k_values,
+                v: &v_values,
+            },
+            &cu,
+            crate::golden_vision::AttentionHeads {
+                num_q_heads: nq,
+                num_kv_heads: nkv,
+                head_dim,
+            },
+            scale,
+            causal,
         );
         compare_close(
             &actual,

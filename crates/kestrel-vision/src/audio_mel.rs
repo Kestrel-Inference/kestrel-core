@@ -6,31 +6,8 @@ use anyhow::{Context, Result, bail};
 
 use super::{
     AudioFeatures, AudioMelConfig, DecodedAudio, MAX_AUDIO_SAMPLES, MAX_SOURCE_SAMPLE_RATE,
-    MIN_SOURCE_SAMPLE_RATE, MelScale, resampled_len,
+    MIN_SOURCE_SAMPLE_RATE, MelScale, resample_mono_linear,
 };
-
-fn resample_mono_linear(src: &[f32], src_rate: u32, dst_rate: u32) -> Result<Vec<f32>> {
-    let out_len = resampled_len(src.len(), src_rate, dst_rate)?;
-    if out_len > MAX_AUDIO_SAMPLES {
-        bail!(
-            "resampled audio ({out_len} samples) exceeds MAX_AUDIO_SAMPLES ({MAX_AUDIO_SAMPLES})"
-        );
-    }
-    if src_rate == dst_rate {
-        return Ok(src.to_vec());
-    }
-    let ratio = f64::from(src_rate) / f64::from(dst_rate);
-    let last = src.len() - 1;
-    let mut out = Vec::with_capacity(out_len);
-    for i in 0..out_len {
-        let pos = (i as f64) * ratio;
-        let idx0 = (pos.floor() as usize).min(last);
-        let idx1 = (idx0 + 1).min(last);
-        let frac = (pos - (idx0 as f64)).clamp(0.0, 1.0) as f32;
-        out.push(src[idx0] * (1.0 - frac) + src[idx1] * frac);
-    }
-    Ok(out)
-}
 
 #[derive(Debug, Clone, Copy, Default)]
 struct C64 {
@@ -413,7 +390,12 @@ pub fn extract_log_mel_spectrogram(
     let samples: &[f32] = if audio.sample_rate == cfg.sample_rate {
         &audio.samples
     } else {
-        resampled_owned = resample_mono_linear(&audio.samples, audio.sample_rate, cfg.sample_rate)?;
+        resampled_owned = resample_mono_linear(
+            audio.samples.len(),
+            audio.sample_rate,
+            cfg.sample_rate,
+            |i| audio.samples[i],
+        )?;
         &resampled_owned
     };
 

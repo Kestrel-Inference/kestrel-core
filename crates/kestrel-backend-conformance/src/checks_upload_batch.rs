@@ -9,7 +9,6 @@ use kestrel_backend_abi::{
     KESTREL_DTYPE_F32, KESTREL_DTYPE_UINT32, KESTREL_QUANT_BLOCK_SCALED, KESTREL_QUANT_PER_CHANNEL,
 };
 
-use crate::checks_expert_pool_util::cached_with;
 use crate::dtype::encode_u32;
 use crate::golden_expert_pool::{
     QuantMatrix, dense_values, moe_forward_cached_golden, quant_matrix,
@@ -20,6 +19,21 @@ use crate::harness::{
     expect_client_invalid_argument, is_unsupported_error, open_session, run_for_dtypes,
     skipped_detail, sync, upload_bytes, upload_f32,
 };
+
+#[derive(Clone, Copy)]
+struct UploadInputs<'a> {
+    dtype: u32,
+    geometry: &'a CanonGeometry,
+    hidden_buffer: &'a kestrel_backend::Buffer,
+    hidden_values: &'a [f32],
+}
+
+struct RoutingResult<'a> {
+    idx_values: &'a [u32],
+    prob_values: &'a [f32],
+    slot_values: &'a [u32],
+    golden_slots: &'a [Option<(&'a [f32], &'a [f32])>],
+}
 
 struct CanonGeometry {
     hidden: usize,
@@ -102,24 +116,27 @@ fn matrix_descriptor<'a>(
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Keep operation parameters in backend contract order"
-)]
 fn run_cached(
     ctx: &Context,
     stream: &Stream,
-    dtype: u32,
-    geometry: &CanonGeometry,
+    inputs: UploadInputs<'_>,
     pool: &ExpertPool,
-    hidden_buffer: &kestrel_backend::Buffer,
-    hidden_values: &[f32],
-    idx_values: &[u32],
-    prob_values: &[f32],
-    slot_values: &[u32],
-    golden_slots: &[Option<(&[f32], &[f32])>],
+    route: RoutingResult<'_>,
     label: &str,
 ) -> Result<Vec<f32>, String> {
+    let UploadInputs {
+        dtype,
+        geometry,
+        hidden_buffer,
+        hidden_values,
+    } = inputs;
+    let RoutingResult {
+        idx_values,
+        prob_values,
+        slot_values,
+        golden_slots,
+    } = route;
+
     let slots_buffer = upload_bytes(ctx, stream, &encode_u32(slot_values))?;
     let out_shape = [geometry.tokens as u64, geometry.hidden as u64];
     let out_buffer = allocate(ctx, allocation_bytes(&out_shape, dtype)?)?;
@@ -127,27 +144,28 @@ fn run_cached(
     let idx_buffer = upload_bytes(ctx, stream, &encode_u32(idx_values))?;
     let prob_buffer = upload_f32(ctx, stream, prob_values, KESTREL_DTYPE_F32)?;
     let hidden_shape = [geometry.tokens as u64, geometry.hidden as u64];
-    cached_with(
-        ctx,
+    ctx.moe_forward_cached(
         stream,
-        dense_view(hidden_buffer, dtype, &hidden_shape)?,
-        dense_view(&out_buffer, dtype, &out_shape)?,
-        dense_view(&idx_buffer, KESTREL_DTYPE_UINT32, &idx_shape)?,
-        dense_view(&prob_buffer, KESTREL_DTYPE_F32, &idx_shape)?,
-        dense_view(
-            &slots_buffer,
-            KESTREL_DTYPE_UINT32,
-            &[geometry.experts as u64],
-        )?,
-        pool,
-        None,
-        None,
-        None,
-        fixture_dim(geometry.experts),
-        fixture_dim(geometry.top_k),
-        fixture_dim(geometry.intermediate),
-        0,
-        fixture_dim(geometry.hidden),
+        &kestrel_backend::MoeForwardCachedArgs {
+            hidden: dense_view(hidden_buffer, dtype, &hidden_shape)?,
+            out: dense_view(&out_buffer, dtype, &out_shape)?,
+            selected_idx: dense_view(&idx_buffer, KESTREL_DTYPE_UINT32, &idx_shape)?,
+            selected_prob: dense_view(&prob_buffer, KESTREL_DTYPE_F32, &idx_shape)?,
+            expert_slots: dense_view(
+                &slots_buffer,
+                KESTREL_DTYPE_UINT32,
+                &[geometry.experts as u64],
+            )?,
+            pool,
+            shared_gate_up: None,
+            shared_down: None,
+            shared_gate_weight: None,
+            num_experts: fixture_dim(geometry.experts),
+            top_k: fixture_dim(geometry.top_k),
+            moe_intermediate_size: fixture_dim(geometry.intermediate),
+            shared_intermediate_size: 0,
+            hidden_size: fixture_dim(geometry.hidden),
+        },
     )
     .map_err(|error| format!("{label} cached forward failed: {error}"))?;
     sync(stream)?;
@@ -156,13 +174,17 @@ fn run_cached(
         hidden_values,
         geometry.tokens,
         geometry.hidden,
-        geometry.intermediate,
-        geometry.top_k,
-        idx_values,
-        prob_values,
-        slot_values,
-        golden_slots,
-        None,
+        crate::golden_expert_pool::CachedExperts {
+            intermediate: geometry.intermediate,
+            slots: golden_slots,
+            shared: None,
+        },
+        crate::golden_expert_pool::CachedRouting {
+            selected_idx: idx_values,
+            selected_prob: prob_values,
+            expert_slots: slot_values,
+            top_k: geometry.top_k,
+        },
     )?;
     compare_close(&actual, &expected, dtype, label)?;
     Ok(actual)
@@ -276,39 +298,61 @@ fn verify_canonical_batch(
 
     let hidden_values = dense_values(geometry.tokens, geometry.hidden, 901);
     let hidden_buffer = upload_f32(ctx, stream, &hidden_values, dtype)?;
-    let idx_values = [0u32, 1u32];
-    let prob_values = [0.5f32, 0.75f32];
     let golden_slots: Vec<Option<(&[f32], &[f32])>> = (0..2)
         .map(|slot| Some((gates[slot].values.as_slice(), downs[slot].values.as_slice())))
         .collect();
+    compare_uploads(
+        ctx,
+        stream,
+        UploadInputs {
+            dtype,
+            geometry: &geometry,
+            hidden_buffer: &hidden_buffer,
+            hidden_values: &hidden_values,
+        },
+        [&single, &batch],
+        &golden_slots,
+        &format!("{kind:?}"),
+    )
+}
+
+fn compare_uploads(
+    ctx: &Context,
+    stream: &Stream,
+    inputs: UploadInputs<'_>,
+    pools: [&ExpertPool; 2],
+    golden_slots: &[Option<(&[f32], &[f32])>],
+    kind: &str,
+) -> Result<(), String> {
+    let [single, batch] = pools;
+    let idx_values = [0u32, 1u32];
+    let prob_values = [0.5f32, 0.75];
     for slot_map in [[0u32, u32::MAX], [0u32, 1u32]] {
-        let label = format!("{kind:?} slots {slot_map:?}");
+        let label = format!("{kind} slots {slot_map:?}");
         let single_out = run_cached(
             ctx,
             stream,
-            dtype,
-            &geometry,
-            &single,
-            &hidden_buffer,
-            &hidden_values,
-            &idx_values,
-            &prob_values,
-            &slot_map,
-            &golden_slots,
+            inputs,
+            single,
+            RoutingResult {
+                idx_values: &idx_values,
+                prob_values: &prob_values,
+                slot_values: &slot_map,
+                golden_slots,
+            },
             &format!("{label} single"),
         )?;
         let batch_out = run_cached(
             ctx,
             stream,
-            dtype,
-            &geometry,
-            &batch,
-            &hidden_buffer,
-            &hidden_values,
-            &idx_values,
-            &prob_values,
-            &slot_map,
-            &golden_slots,
+            inputs,
+            batch,
+            RoutingResult {
+                idx_values: &idx_values,
+                prob_values: &prob_values,
+                slot_values: &slot_map,
+                golden_slots,
+            },
             &format!("{label} batch"),
         )?;
         let single_expected: Vec<f64> = single_out.iter().map(|&value| f64::from(value)).collect();
@@ -415,52 +459,23 @@ fn verify_native_batch(
     )?;
     let hidden_values = dense_values(geometry.tokens, geometry.hidden, seed + 7);
     let hidden_buffer = upload_f32(ctx, stream, &hidden_values, dtype)?;
-    let idx_values = [0u32, 1u32];
-    let prob_values = [0.5f32, 0.75f32];
     let golden_slots: Vec<Option<(&[f32], &[f32])>> = vec![
         Some((gate0.values.as_slice(), down0.values.as_slice())),
         Some((gate1.values.as_slice(), down1.values.as_slice())),
     ];
-    for slot_map in [[0u32, u32::MAX], [0u32, 1u32]] {
-        let label = format!("native {} slots {slot_map:?}", kind_label(kind));
-        let single_out = run_cached(
-            ctx,
-            stream,
+    compare_uploads(
+        ctx,
+        stream,
+        UploadInputs {
             dtype,
-            &geometry,
-            &single,
-            &hidden_buffer,
-            &hidden_values,
-            &idx_values,
-            &prob_values,
-            &slot_map,
-            &golden_slots,
-            &format!("{label} single"),
-        )?;
-        let batch_out = run_cached(
-            ctx,
-            stream,
-            dtype,
-            &geometry,
-            &batch,
-            &hidden_buffer,
-            &hidden_values,
-            &idx_values,
-            &prob_values,
-            &slot_map,
-            &golden_slots,
-            &format!("{label} batch"),
-        )?;
-        let single_expected: Vec<f64> = single_out.iter().map(|&value| f64::from(value)).collect();
-        check_f32_tolerance(
-            &batch_out,
-            &single_expected,
-            1e-5,
-            1e-5,
-            &format!("{label} batch vs single"),
-        )?;
-    }
-    Ok(())
+            geometry: &geometry,
+            hidden_buffer: &hidden_buffer,
+            hidden_values: &hidden_values,
+        },
+        [&single, &batch],
+        &golden_slots,
+        &format!("native {}", kind_label(kind)),
+    )
 }
 
 fn probe_batch_api(ctx: &Context, stream: &Stream) -> Result<bool, String> {

@@ -8,7 +8,7 @@ use super::{DraftRuntime, DraftRuntimeError as ModelError, DraftTaps, dflash_slo
 impl DraftRuntime {
     #[allow(
         clippy::too_many_arguments,
-        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+        reason = "Tap rows have separate source offsets and absolute destination positions per slot"
     )]
     pub fn append_context_taps(
         &mut self,
@@ -67,6 +67,9 @@ impl DraftRuntime {
                 self.max_context
             )));
         }
+        self.workspace
+            .rope_cache
+            .ensure(ctx, stream, config, end_position)?;
         let ring_size = self.ring_size;
         let ring_offset = self.ring_offset(slot)?;
         let chunk_capacity = self.workspace.chunk_capacity;

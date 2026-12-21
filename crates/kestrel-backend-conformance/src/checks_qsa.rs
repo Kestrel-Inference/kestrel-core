@@ -16,6 +16,20 @@ use crate::harness::{
     upload_bytes, upload_f32,
 };
 
+#[derive(Clone, Copy)]
+struct IndexerDevice<'a> {
+    ops: &'a Qwen4QsaOps,
+    ctx: &'a Context,
+    stream: &'a Stream,
+    dtype: u32,
+}
+
+struct ExpectedState<'a> {
+    expected_pooled: &'a [f64],
+    expected_tail: &'a [f64],
+    expected_tail_pos: &'a [u32],
+}
+
 const EPS: f32 = 1e-5;
 
 fn decode_i32(bytes: &[u8]) -> Result<Vec<i32>, String> {
@@ -88,19 +102,19 @@ struct IndexerResult {
     tail_pos: Vec<u32>,
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Keep operation parameters in backend contract order"
-)]
 fn run_indexer_call(
-    ops: &Qwen4QsaOps,
-    ctx: &Context,
-    stream: &Stream,
-    dtype: u32,
+    device: IndexerDevice<'_>,
     geometry: &IndexerGeometry,
     state: &IndexerStateBuffers,
     call: &IndexerCall<'_>,
 ) -> Result<IndexerResult, String> {
+    let IndexerDevice {
+        ops,
+        ctx,
+        stream,
+        dtype,
+    } = device;
+
     let tokens = (call.q.len() / (geometry.num_heads * geometry.head_dim)) as u64;
     let num_seqs = call.seq_slots.len() as u64;
     let max_positions = (call.cache.len() / geometry.rotary_dim) as u64;
@@ -197,12 +211,16 @@ fn run_indexer_call(
 fn check_indexer_result(
     result: &IndexerResult,
     expected_selected: &[i32],
-    expected_pooled: &[f64],
-    expected_tail: &[f64],
-    expected_tail_pos: &[u32],
+    state: ExpectedState<'_>,
     dtype: u32,
     label: &str,
 ) -> Result<(), String> {
+    let ExpectedState {
+        expected_pooled,
+        expected_tail,
+        expected_tail_pos,
+    } = state;
+
     if result.selected != expected_selected {
         return Err(format!(
             "{label}: selected mismatch actual={:?} expected={:?}",
@@ -236,6 +254,12 @@ fn verify_indexer_state_and_rope(
     stream: &Stream,
     dtype: u32,
 ) -> Result<(), String> {
+    let device = IndexerDevice {
+        ops,
+        ctx,
+        stream,
+        dtype,
+    };
     let geometry = IndexerGeometry {
         num_heads: 2,
         kv_heads: 1,
@@ -264,27 +288,17 @@ fn verify_indexer_state_and_rope(
         seq_lens: &[5],
         query_lens: &[5],
     };
-    let mut golden_inputs = IndexerInputs {
-        q: first.q,
-        k_raw: first.k_raw,
-        k_norm: first.k_norm,
-        positions: first.positions,
-        cache: first.cache,
-        seq_slots: first.seq_slots,
-        seq_lens: first.seq_lens,
-        query_lens: first.query_lens,
-        eps: f64::from(EPS),
-    };
-    let expected1 = qsa_indexer_golden(&geometry, &mut golden, &golden_inputs);
-    let result1 = run_indexer_call(ops, ctx, stream, dtype, &geometry, &state, &first)?;
-    let pooled1: Vec<f64> = golden.pooled.to_vec();
-    let tail1: Vec<f64> = golden.tail.to_vec();
+    let expected1 = first.expected(&geometry, &mut golden)?;
+    let result1 = run_indexer_call(device, &geometry, &state, &first)?;
+
     check_indexer_result(
         &result1,
         &expected1,
-        &pooled1,
-        &tail1,
-        &golden.tail_pos,
+        ExpectedState {
+            expected_pooled: &golden.pooled,
+            expected_tail: &golden.tail,
+            expected_tail_pos: &golden.tail_pos,
+        },
         dtype,
         "indexer chunk 1",
     )?;
@@ -299,21 +313,17 @@ fn verify_indexer_state_and_rope(
         seq_lens: &[8],
         query_lens: &[3],
     };
-    golden_inputs.q = second.q;
-    golden_inputs.k_raw = second.k_raw;
-    golden_inputs.positions = second.positions;
-    golden_inputs.seq_lens = second.seq_lens;
-    golden_inputs.query_lens = second.query_lens;
-    let expected2 = qsa_indexer_golden(&geometry, &mut golden, &golden_inputs);
-    let result2 = run_indexer_call(ops, ctx, stream, dtype, &geometry, &state, &second)?;
-    let pooled2 = golden.pooled.clone();
-    let tail2 = golden.tail.clone();
+    let expected2 = second.expected(&geometry, &mut golden)?;
+    let result2 = run_indexer_call(device, &geometry, &state, &second)?;
+
     check_indexer_result(
         &result2,
         &expected2,
-        &pooled2,
-        &tail2,
-        &golden.tail_pos,
+        ExpectedState {
+            expected_pooled: &golden.pooled,
+            expected_tail: &golden.tail,
+            expected_tail_pos: &golden.tail_pos,
+        },
         dtype,
         "indexer chunk 2",
     )?;
@@ -330,28 +340,8 @@ fn verify_indexer_state_and_rope(
         seq_lens: &[8],
         query_lens: &[8],
     };
-    let golden_inputs_one_shot = IndexerInputs {
-        q: one_shot.q,
-        k_raw: one_shot.k_raw,
-        k_norm: one_shot.k_norm,
-        positions: one_shot.positions,
-        cache: one_shot.cache,
-        seq_slots: one_shot.seq_slots,
-        seq_lens: one_shot.seq_lens,
-        query_lens: one_shot.query_lens,
-        eps: f64::from(EPS),
-    };
-    let expected_one_shot =
-        qsa_indexer_golden(&geometry, &mut golden_one_shot, &golden_inputs_one_shot);
-    let result_one_shot = run_indexer_call(
-        ops,
-        ctx,
-        stream,
-        dtype,
-        &geometry,
-        &one_shot_state,
-        &one_shot,
-    )?;
+    let expected_one_shot = one_shot.expected(&geometry, &mut golden_one_shot)?;
+    let result_one_shot = run_indexer_call(device, &geometry, &one_shot_state, &one_shot)?;
     let mut chunked_selected = result1.selected;
     chunked_selected.extend_from_slice(&result2.selected);
     if result_one_shot.selected != chunked_selected {
@@ -363,12 +353,35 @@ fn verify_indexer_state_and_rope(
     check_indexer_result(
         &result_one_shot,
         &expected_one_shot,
-        &golden_one_shot.pooled,
-        &golden_one_shot.tail,
-        &golden_one_shot.tail_pos,
+        ExpectedState {
+            expected_pooled: &golden_one_shot.pooled,
+            expected_tail: &golden_one_shot.tail,
+            expected_tail_pos: &golden_one_shot.tail_pos,
+        },
         dtype,
         "indexer one-shot",
     )
+}
+
+impl IndexerCall<'_> {
+    fn expected(
+        &self,
+        geometry: &IndexerGeometry,
+        golden: &mut IndexerState,
+    ) -> Result<Vec<i32>, String> {
+        let golden_inputs = IndexerInputs {
+            q: self.q,
+            k_raw: self.k_raw,
+            k_norm: self.k_norm,
+            positions: self.positions,
+            cache: self.cache,
+            seq_slots: self.seq_slots,
+            seq_lens: self.seq_lens,
+            query_lens: self.query_lens,
+            eps: f64::from(EPS),
+        };
+        qsa_indexer_golden(geometry, golden, &golden_inputs)
+    }
 }
 
 fn verify_indexer_scores_and_packing(
@@ -433,14 +446,26 @@ fn verify_indexer_scores_and_packing(
         query_lens: call.query_lens,
         eps: f64::from(EPS),
     };
-    let expected = qsa_indexer_golden(&geometry, &mut golden, &golden_inputs);
-    let result = run_indexer_call(ops, ctx, stream, dtype, &geometry, &state, &call)?;
+    let expected = qsa_indexer_golden(&geometry, &mut golden, &golden_inputs)?;
+    let result = run_indexer_call(
+        IndexerDevice {
+            ops,
+            ctx,
+            stream,
+            dtype,
+        },
+        &geometry,
+        &state,
+        &call,
+    )?;
     check_indexer_result(
         &result,
         &expected,
-        &golden.pooled,
-        &golden.tail,
-        &golden.tail_pos,
+        ExpectedState {
+            expected_pooled: &golden.pooled,
+            expected_tail: &golden.tail,
+            expected_tail_pos: &golden.tail_pos,
+        },
         dtype,
         "indexer scores/packed",
     )
@@ -509,49 +534,26 @@ fn verify_attention(
             dtype,
         )?)
         .map_err(|error| format!("alloc qsa attention out failed: {error}"))?;
+    let q_shape = &[
+        tokens as u64,
+        geometry.q_heads as u64,
+        geometry.head_dim as u64,
+    ];
+    let kv_shape = &[
+        geometry.num_blocks as u64,
+        geometry.block_size as u64,
+        geometry.kv_heads as u64,
+        geometry.head_dim as u64,
+    ];
     {
         ops.qsa_attention(
             ctx,
             stream,
             &QsaAttentionArgs {
-                q: dense_view(
-                    &q_buffer,
-                    dtype,
-                    &[
-                        tokens as u64,
-                        geometry.q_heads as u64,
-                        geometry.head_dim as u64,
-                    ],
-                )?,
-                k_cache: dense_view(
-                    &k_buffer,
-                    dtype,
-                    &[
-                        geometry.num_blocks as u64,
-                        geometry.block_size as u64,
-                        geometry.kv_heads as u64,
-                        geometry.head_dim as u64,
-                    ],
-                )?,
-                v_cache: dense_view(
-                    &v_buffer,
-                    dtype,
-                    &[
-                        geometry.num_blocks as u64,
-                        geometry.block_size as u64,
-                        geometry.kv_heads as u64,
-                        geometry.head_dim as u64,
-                    ],
-                )?,
-                out: dense_view(
-                    &out_buffer,
-                    dtype,
-                    &[
-                        tokens as u64,
-                        geometry.q_heads as u64,
-                        geometry.head_dim as u64,
-                    ],
-                )?,
+                q: dense_view(&q_buffer, dtype, q_shape)?,
+                k_cache: dense_view(&k_buffer, dtype, kv_shape)?,
+                v_cache: dense_view(&v_buffer, dtype, kv_shape)?,
+                out: dense_view(&out_buffer, dtype, q_shape)?,
                 block_table: dense_view(
                     &block_buffer,
                     KESTREL_DTYPE_INT32,

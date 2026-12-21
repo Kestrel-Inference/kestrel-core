@@ -89,53 +89,6 @@ pub(crate) fn f32s_to_ne_bytes(values: &[f32]) -> Vec<u8> {
     bytes
 }
 
-pub(crate) fn rotary_cache_values(
-    max_context: usize,
-    head_dim: usize,
-    rope_theta: f64,
-) -> Result<Vec<f32>, DraftRuntimeError> {
-    if max_context == 0 {
-        return Err(DraftRuntimeError::Config(
-            "max_context must be positive for rotary cache".to_string(),
-        ));
-    }
-    if head_dim == 0 || !head_dim.is_multiple_of(2) {
-        return Err(DraftRuntimeError::Config(format!(
-            "head_dim {head_dim} must be a positive even integer"
-        )));
-    }
-    if !rope_theta.is_finite() || rope_theta <= 0.0 {
-        return Err(DraftRuntimeError::Config(
-            "rope_theta must be finite and positive".to_string(),
-        ));
-    }
-    let half = head_dim / 2;
-    let total = max_context
-        .checked_mul(head_dim)
-        .ok_or_else(|| DraftRuntimeError::Backend("rotary cache size overflows".to_string()))?;
-    let mut values = Vec::new();
-    values
-        .try_reserve_exact(total)
-        .map_err(|_| DraftRuntimeError::Backend("failed to allocate rotary cache".to_string()))?;
-    values.resize(total, 0.0_f32);
-    let mut inv_freq = Vec::with_capacity(half);
-    for index in 0..half {
-        let exponent = -2.0 * index as f64 / head_dim as f64;
-        inv_freq.push(rope_theta.powf(exponent));
-    }
-    for position in 0..max_context {
-        let start = position * head_dim;
-        let row = &mut values[start..start + head_dim];
-        let position_f64 = position as f64;
-        for (index, &frequency) in inv_freq.iter().enumerate() {
-            let angle = position_f64 * frequency;
-            row[index] = angle.cos() as f32;
-            row[half + index] = angle.sin() as f32;
-        }
-    }
-    Ok(values)
-}
-
 pub(crate) fn view<'a>(
     buffer: &'a Buffer,
     dtype: u32,
@@ -253,11 +206,7 @@ impl DraftPass<'_> {
             q: q_view,
             k: Some(k_view),
             positions: ws.positions_view(tokens)?,
-            cos_sin_cache: view(
-                &ws.rope_cache,
-                KESTREL_DTYPE_F32,
-                &[self.draft.rope_max_positions as u64, head_dim],
-            )?,
+            cos_sin_cache: ws.rope_cache.view(head_dim)?,
             rotary_dim: to_u32(head_dim, "rotary_dim")?,
             interleaved: false,
         };

@@ -6,6 +6,15 @@ use crate::types::{
 };
 use kestrel_kv::PagedKvPool;
 use kestrel_plan::ExecutionPlan;
+
+struct PrefillColumns<'a> {
+    token_ids: &'a mut Vec<u32>,
+    positions: &'a mut Vec<u32>,
+    seq_lens: &'a mut Vec<u32>,
+    query_lens: &'a mut Vec<u32>,
+    logit_token_indices: &'a mut Vec<u32>,
+}
+
 pub struct ActiveSequence {
     pub request_index: usize,
     pub seq_id: u64,
@@ -166,20 +175,20 @@ fn prefix_suffix_len(
     Ok(prompt_len - cached_tokens)
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-)]
 fn append_prefill_token_fields(
-    token_ids: &mut Vec<u32>,
-    positions: &mut Vec<u32>,
-    seq_lens: &mut Vec<u32>,
-    query_lens: &mut Vec<u32>,
-    logit_token_indices: &mut Vec<u32>,
+    columns: PrefillColumns<'_>,
     prompt: &[u32],
     cached_tokens: usize,
     suffix_len: usize,
 ) -> Result<(), EngineError> {
+    let PrefillColumns {
+        token_ids,
+        positions,
+        seq_lens,
+        query_lens,
+        logit_token_indices,
+    } = columns;
+
     let cached_u32 = checked_u32(cached_tokens, "cached token offset")?;
     let prompt_len_u32 = checked_u32(prompt.len(), "prompt length")?;
     let suffix_u32 = checked_u32(suffix_len, "uncached prompt length")?;
@@ -223,11 +232,13 @@ fn append_prefill_sequence(
         )));
     }
     append_prefill_token_fields(
-        &mut prefill.token_ids,
-        &mut prefill.positions,
-        &mut prefill.seq_lens,
-        &mut prefill.query_lens,
-        &mut prefill.logit_token_indices,
+        PrefillColumns {
+            token_ids: &mut prefill.token_ids,
+            positions: &mut prefill.positions,
+            seq_lens: &mut prefill.seq_lens,
+            query_lens: &mut prefill.query_lens,
+            logit_token_indices: &mut prefill.logit_token_indices,
+        },
         prompt,
         cached_tokens,
         suffix_len,
@@ -270,11 +281,13 @@ fn append_stage_prefill(
         }
     }
     append_prefill_token_fields(
-        &mut prefill.token_ids,
-        &mut prefill.positions,
-        &mut prefill.seq_lens,
-        &mut prefill.query_lens,
-        &mut prefill.logit_token_indices,
+        PrefillColumns {
+            token_ids: &mut prefill.token_ids,
+            positions: &mut prefill.positions,
+            seq_lens: &mut prefill.seq_lens,
+            query_lens: &mut prefill.query_lens,
+            logit_token_indices: &mut prefill.logit_token_indices,
+        },
         prompt,
         cached_tokens,
         suffix_len,

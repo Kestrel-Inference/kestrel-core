@@ -5,6 +5,45 @@ use base64::Engine as _;
 use super::*;
 
 #[test]
+fn oversized_patch_geometry_is_rejected_before_packing() {
+    let config = PreprocessConfig {
+        patch_size: 2,
+        temporal_patch_size: usize::MAX,
+        merge_size: 1,
+        min_pixels: 4,
+        max_pixels: 16,
+        head_dim: 4,
+        rope_theta: 10000.0,
+        merge_grouped: false,
+    };
+    assert!(prepare_vision_batch(&[], &config).is_err());
+    assert!(prepare_step_vision_batch(&[], &config).is_err());
+    assert!(prepare_media_step_batch(&[], &config).is_err());
+    let image = RgbImage::solid(2, 2, [1, 2, 3]).unwrap();
+    let mut output = vec![42];
+    assert!(pack_rgb_patches(&image, 2, usize::MAX, 1, false, &mut output).is_err());
+    assert_eq!(output, [42]);
+}
+
+#[test]
+fn invalid_rgb_storage_is_rejected_before_resize_or_packing() {
+    let image = RgbImage {
+        width: 1,
+        height: 1,
+        data: vec![1, 2],
+    };
+    assert!(resize_rgb_bilinear(&image, 1, 1).is_err());
+    assert!(pack_rgb_patches(&image, 1, 1, 1, false, &mut Vec::new()).is_err());
+    assert!(pack_rgb_video_slice(&[&image], 1, 1, false, &mut Vec::new()).is_err());
+}
+
+#[test]
+fn rgb_allocation_and_grid_alignment_reject_overflow() {
+    assert!(RgbImage::solid(usize::MAX, 1, [0; 3]).is_err());
+    assert!(smart_resize_grid(usize::MAX, usize::MAX, 2, 1, 1, 100).is_err());
+}
+
+#[test]
 fn test_smart_resize_bounds_and_divisibility() {
     let g_small = smart_resize_grid(20, 30, 14, 2, 28 * 28 * 4, 28 * 28 * 256).unwrap();
     assert_eq!(g_small.height % 28, 0);
@@ -49,6 +88,12 @@ fn test_rope_2d_multi_image_exact() {
     for (&c, &s) in rope.cos.iter().zip(rope.sin.iter()) {
         assert!((c * c + s * s - 1.0).abs() < 1e-5);
     }
+}
+
+#[test]
+fn ppm_extreme_sample_clamps_before_scaling() {
+    let input = format!("P3 1 1 10\n{} 5 0\n", usize::MAX);
+    assert_eq!(decode_ppm(input.as_bytes()).unwrap().data, [255, 128, 0]);
 }
 
 #[test]
@@ -252,4 +297,18 @@ fn test_raw_rgb_decode_enforces_dimension_and_pixel_caps() {
     let img = decode_raw_rgb(&[1, 2, 3, 4, 5, 6], 2, 1).unwrap();
     assert_eq!((img.width, img.height), (2, 1));
     assert_eq!(img.data, vec![1, 2, 3, 4, 5, 6]);
+}
+
+#[test]
+fn bilinear_pixel_center_rounds_exact_half_up_on_both_axes() {
+    // Destination index 2 maps to 3/14 of the distance between 0 and 7.
+    for (w, h) in [(2, 1), (1, 2)] {
+        let img = RgbImage::new(w, h, vec![0, 7, 0, 7, 0, 7]).unwrap();
+        let scaled =
+            resize_rgb_bilinear(&img, if h == 2 { 7 } else { 1 }, if w == 2 { 7 } else { 1 })
+                .unwrap();
+        assert_eq!(&scaled.data[6..9], &[2, 6, 2]);
+        assert_eq!(&scaled.data[..3], &[0, 7, 0]);
+        assert_eq!(&scaled.data[18..], &[7, 0, 7]);
+    }
 }

@@ -9,8 +9,8 @@ use crate::convert::{f16_bits_to_f32, f32_to_f16_bits};
 /// Elements per scale group for the canonical INT4 layout.
 pub const W4_GROUP_SIZE: u64 = 32;
 const W4_MAX_ABS_CODE: f32 = 7.0;
-const W4_MIN_CODE: i32 = -8;
-const W4_MAX_CODE: i32 = 7;
+const W4_MIN_CODE: i8 = -8;
+const W4_MAX_CODE: i8 = 7;
 const W8_MAX_ABS_CODE: f32 = 127.0;
 const W8_MIN_CODE: i8 = -127;
 const W8_MAX_CODE: i8 = 127;
@@ -34,6 +34,15 @@ fn require_finite(values: &[f32], context: &str) -> Result<(), WeightError> {
         )));
     }
     Ok(())
+}
+
+fn quantized_code(value: f32, scale: f32, min: i8, max: i8) -> i8 {
+    if scale == 0.0 {
+        return 0;
+    }
+    (value / scale)
+        .round()
+        .clamp(f32::from(min), f32::from(max)) as i8
 }
 
 fn scale_to_f16(scale: f32, context: &str) -> Result<(u16, f32), WeightError> {
@@ -86,7 +95,7 @@ pub fn quantize_w4_group32(
         .map_err(|_| WeightError::Shape("failed to allocate INT4 scales".to_string()))?;
 
     let cols_usize = checked_usize(cols, "columns")?;
-    let group_size = W4_GROUP_SIZE as usize;
+    let group_size = checked_usize(W4_GROUP_SIZE, "W4 group size")?;
     let groups_per_row = cols_usize / group_size;
     let mut data_pos = 0usize;
     for row in 0..checked_usize(rows, "rows")? {
@@ -101,12 +110,8 @@ pub fn quantize_w4_group32(
                 let mut byte = 0u8;
                 for half in 0..2 {
                     let value = chunk[pair * 2 + half];
-                    let code = if scale == 0.0 {
-                        0
-                    } else {
-                        ((value / scale).round() as i32).clamp(W4_MIN_CODE, W4_MAX_CODE)
-                    };
-                    byte |= ((code as u8) & 0x0f) << (half * 4);
+                    let code = quantized_code(value, scale, W4_MIN_CODE, W4_MAX_CODE);
+                    byte |= ((code.cast_unsigned()) & 0x0f) << (half * 4);
                 }
                 data[data_pos] = byte;
                 data_pos += 1;
@@ -152,7 +157,7 @@ pub fn dequantize_w4_group32(
     out.try_reserve_exact(numel)
         .map_err(|_| WeightError::Shape("failed to allocate INT4 dequant output".to_string()))?;
     let cols_usize = checked_usize(cols, "columns")?;
-    let group_size = W4_GROUP_SIZE as usize;
+    let group_size = checked_usize(W4_GROUP_SIZE, "W4 group size")?;
     let mut byte_pos = 0usize;
     let mut scale_pos = 0usize;
     for _row in 0..checked_usize(rows, "rows")? {
@@ -211,13 +216,8 @@ pub fn quantize_w8_per_channel(
         let (scale_bits, scale) = scale_to_f16(max_abs / W8_MAX_ABS_CODE, context)?;
         scales.extend_from_slice(&scale_bits.to_le_bytes());
         for &value in row_values {
-            let code = if scale == 0.0 {
-                0
-            } else {
-                ((value / scale).round() as i32)
-                    .clamp(i32::from(W8_MIN_CODE), i32::from(W8_MAX_CODE)) as i8
-            };
-            data.push(code as u8);
+            let code = quantized_code(value, scale, W8_MIN_CODE, W8_MAX_CODE);
+            data.push(code.cast_unsigned());
         }
     }
     Ok((data, scales))

@@ -11,7 +11,7 @@ use super::{DraftBlockProposal, DraftRuntime, DraftRuntimeError as ModelError, d
 impl DraftRuntime {
     #[allow(
         clippy::too_many_arguments,
-        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+        reason = "The proposal borrows target embeddings and head while consuming block uniforms"
     )]
     pub fn propose_block(
         &mut self,
@@ -40,12 +40,6 @@ impl DraftRuntime {
         let rope_needed = anchor_position.checked_add(rows_total).ok_or_else(|| {
             ModelError::InvalidInput("dflash2 block positions overflow".to_string())
         })?;
-        if rope_needed > self.rope_max_positions {
-            return Err(ModelError::InvalidInput(format!(
-                "dflash2 block positions exceed rope capacity {}",
-                self.rope_max_positions
-            )));
-        }
         if anchor_token_id as usize >= config.vocab_size {
             return Err(ModelError::InvalidInput(format!(
                 "dflash2 anchor token id {anchor_token_id} is outside vocab_size {}",
@@ -63,14 +57,26 @@ impl DraftRuntime {
         let ring_offset = self.ring_offset(slot)?;
         let mask = u32::try_from(config.mask_token_id)
             .map_err(|_| ModelError::Config("dflash2 mask_token_id invalid".to_string()))?;
+        let (embed_anchor, embed_mask) = embedding_indices(
+            config.vocab_size,
+            config.hidden_size,
+            target_embed.shape(),
+            anchor_token_id,
+            mask,
+        )?;
+        self.workspace
+            .rope_cache
+            .ensure(ctx, stream, config, rope_needed)?;
         self.workspace.upload_block_metadata(
             ctx,
             stream,
-            anchor_token_id,
-            mask,
-            anchor_position,
-            rows_total,
-            ring_size,
+            super::workspace::DraftWindow {
+                anchor_token_id: embed_anchor,
+                mask_token_id: embed_mask,
+                anchor_position,
+                rows_total,
+                ring_size,
+            },
             uniform_values,
         )?;
         let pass = DraftPass {
@@ -87,6 +93,26 @@ impl DraftRuntime {
         }
         pass.select(target_lm_head, anchor_token_id, temperature, uniform_values)?;
         pass.read_proposal()
+    }
+}
+
+// With a host vocabulary, the caller can prepare just the current anchor
+// and mask as a two-row table. The selector still receives the original id.
+fn embedding_indices(
+    vocab: usize,
+    hidden: usize,
+    shape: Option<&[u64; 2]>,
+    anchor: u32,
+    mask: u32,
+) -> Result<(u32, u32), ModelError> {
+    match shape {
+        Some([rows, width]) if *rows == vocab as u64 && *width == hidden as u64 => {
+            Ok((anchor, mask))
+        }
+        Some([2, width]) if *width == hidden as u64 && vocab > 2 => Ok((0, 1)),
+        _ => Err(ModelError::InvalidInput(
+            "invalid draft embedding table shape".into(),
+        )),
     }
 }
 
@@ -246,38 +272,63 @@ impl DraftPass<'_> {
         self.rotate(&ws.q, &ws.k)?;
         let ring = &draft.rings[layer_index];
         self.write_ring(ring, &ws.k, &ws.v)?;
-        let softmax_scale = (1.0 / (head_dim as f64).sqrt()) as f32;
-        draft
-            .dflash2_ops
-            .dflash2_attention(
-                self.ctx,
-                self.stream,
-                &Dflash2AttentionArgs {
-                    q: view(&ws.q, dtype, &[b, num_heads as u64, head_dim as u64])?,
-                    k_cache: view_at(
-                        &ring.k,
-                        dtype,
-                        &[ring_size as u64, num_kv_heads as u64, head_dim as u64],
-                        ring_offset,
-                    )?,
-                    v_cache: view_at(
-                        &ring.v,
-                        dtype,
-                        &[ring_size as u64, num_kv_heads as u64, head_dim as u64],
-                        ring_offset,
-                    )?,
-                    out: view(&ws.attn_out, dtype, &[b, num_heads as u64, head_dim as u64])?,
-                    positions: ws.positions_view(b)?,
-                    softmax_scale,
-                    window_left: to_u32((config.sliding_window - 1) as u64, "window_left")?,
-                    ring_size: to_u32(ring_size as u64, "ring_size")?,
-                    num_q_heads: to_u32(num_heads as u64, "num_q_heads")?,
-                    num_kv_heads: to_u32(num_kv_heads as u64, "num_kv_heads")?,
-                    head_dim: to_u32(head_dim as u64, "head_dim")?,
-                    block_size: to_u32(b, "block_size")?,
-                },
-            )
-            .map_err(backend_error)?;
+        // The ABI takes an inclusive right boundary and a lookback. RoPE and
+        // KV writes use real positions. Only the attention read sees the block end.
+        let split = !config.is_causal;
+        let count = if split { 1 } else { b };
+        for row in 0..if split { b } else { 1 } {
+            let offset = row * q_dim * draft.elem_size;
+            let left = if split {
+                config.sliding_window as u64 - 1 + (b - 1 - row)
+            } else {
+                config.sliding_window as u64 - 1
+            };
+            draft
+                .dflash2_ops
+                .dflash2_attention(
+                    self.ctx,
+                    self.stream,
+                    &Dflash2AttentionArgs {
+                        q: view_at(
+                            &ws.q,
+                            dtype,
+                            &[count, num_heads as u64, head_dim as u64],
+                            offset,
+                        )?,
+                        k_cache: view_at(
+                            &ring.k,
+                            dtype,
+                            &[ring_size as u64, num_kv_heads as u64, head_dim as u64],
+                            ring_offset,
+                        )?,
+                        v_cache: view_at(
+                            &ring.v,
+                            dtype,
+                            &[ring_size as u64, num_kv_heads as u64, head_dim as u64],
+                            ring_offset,
+                        )?,
+                        out: view_at(
+                            &ws.attn_out,
+                            dtype,
+                            &[count, num_heads as u64, head_dim as u64],
+                            offset,
+                        )?,
+                        positions: if config.is_causal {
+                            ws.positions_view(b)?
+                        } else {
+                            ws.last_position(b)?
+                        },
+                        softmax_scale: draft.softmax_scale,
+                        window_left: to_u32(left, "window_left")?,
+                        ring_size: to_u32(ring_size as u64, "ring_size")?,
+                        num_q_heads: to_u32(num_heads as u64, "num_q_heads")?,
+                        num_kv_heads: to_u32(num_kv_heads as u64, "num_kv_heads")?,
+                        head_dim: to_u32(head_dim as u64, "head_dim")?,
+                        block_size: to_u32(count, "block_size")?,
+                    },
+                )
+                .map_err(backend_error)?;
+        }
         self.gemm(
             &ws.attn_out,
             &layer.attention.o_proj,
@@ -516,4 +567,20 @@ fn read_selector_f32(
         .iter()
         .map(|&word| f32::from_ne_bytes(word))
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn anchor_and_mask_only_remap_for_a_staged_pair() {
+        let indices = |vocab, shape| super::embedding_indices(vocab, 32, shape, 17, 63);
+        assert_eq!(indices(64, Some(&[64, 32])).unwrap(), (17, 63));
+        assert_eq!(indices(64, Some(&[2, 32])).unwrap(), (0, 1));
+        assert!(indices(64, Some(&[2, 31])).is_err());
+        assert!(indices(64, None).is_err());
+        assert_eq!(
+            super::embedding_indices(2, 32, Some(&[2, 32]), 1, 0).unwrap(),
+            (1, 0)
+        );
+    }
 }

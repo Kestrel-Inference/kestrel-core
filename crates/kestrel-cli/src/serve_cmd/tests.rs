@@ -55,11 +55,7 @@ fn build_serve_config_maps_defaults() {
         config.engine.post_load_vram_reserve_bytes,
         512 * 1024 * 1024
     );
-    assert_eq!(config.engine.model_options.len(), 1);
-    assert_eq!(
-        model_option(&config.engine, "vramReserveBytes"),
-        Some(&Value::String("536870912".to_string()))
-    );
+    assert!(config.engine.model_options.is_empty());
     assert_eq!(config.max_batch, 8);
     assert_eq!(config.schedule_policy, SchedulePolicy::Lpm);
     assert_eq!(config.schedule_conservativeness, 1.0);

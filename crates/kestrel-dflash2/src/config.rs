@@ -11,6 +11,8 @@ pub const SUPPORTED_ARCHITECTURE: &str = "DFlash2DraftModel";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DraftConfig {
+    pub is_causal: bool,
+    pub nvfp4: bool,
     pub hidden_size: usize,
     pub vocab_size: usize,
     pub num_hidden_layers: usize,
@@ -65,6 +67,10 @@ impl DraftConfig {
 
     fn from_raw(raw: RawConfig) -> Result<Self, DraftError> {
         validate_supported_features(&raw)?;
+        let is_causal = raw
+            .is_causal
+            .ok_or_else(|| DraftError::Config("missing is_causal".into()))?;
+        let nvfp4 = raw.quantization_config.is_some();
 
         let hidden_size = required_usize(raw.hidden_size, "hidden_size")?;
         let vocab_size = required_usize(raw.vocab_size, "vocab_size")?;
@@ -75,7 +81,11 @@ impl DraftConfig {
         let intermediate_size = required_usize(raw.intermediate_size, "intermediate_size")?;
         let sliding_window = required_usize(raw.sliding_window, "sliding_window")?;
         let rms_norm_eps = required_f32(raw.rms_norm_eps, "rms_norm_eps")?;
-        let rope_theta = required_f32(raw.rope_theta, "rope_theta")?;
+        let rope_theta = required_f32(
+            raw.rope_theta
+                .or_else(|| raw.rope_parameters.as_ref()?.rope_theta),
+            "rope_theta",
+        )?;
 
         let dflash = raw
             .dflash_config
@@ -122,10 +132,14 @@ impl DraftConfig {
             required_usize(dflash.conv_group_size, "dflash_config.conv_group_size")?;
         let selector_rank = required_usize(dflash.selector_rank, "dflash_config.selector_rank")?;
         let selector_top_k = required_usize(dflash.selector_top_k, "dflash_config.selector_top_k")?;
-        let output_multiplier =
-            required_f32(dflash.output_multiplier, "dflash_config.output_multiplier")?;
+        let output_multiplier = required_f32(
+            dflash.output_multiplier.or((!is_causal).then_some(1.0)),
+            "dflash_config.output_multiplier",
+        )?;
 
         let config = Self {
+            is_causal,
+            nvfp4,
             hidden_size,
             vocab_size,
             num_hidden_layers,
@@ -178,7 +192,20 @@ impl DraftConfig {
                 "odd head_dim is not supported by full rotary embeddings".to_string(),
             ));
         }
-        if self.hidden_size != self.num_attention_heads * self.head_dim {
+        let width = self
+            .num_attention_heads
+            .checked_mul(self.head_dim)
+            .ok_or_else(|| DraftError::Config("query width overflows".into()))?;
+        if self.nvfp4
+            && [width, self.hidden_size, self.intermediate_size]
+                .iter()
+                .any(|n| !n.is_multiple_of(16))
+        {
+            return Err(DraftError::Config(
+                "NVFP4 input widths must be divisible by 16".into(),
+            ));
+        }
+        if self.is_causal && width != self.hidden_size {
             return Err(DraftError::Config(format!(
                 "hidden_size {} does not equal num_attention_heads {} * head_dim {}",
                 self.hidden_size, self.num_attention_heads, self.head_dim
@@ -241,6 +268,8 @@ struct RawConfig {
     rope_theta: Option<f64>,
     sliding_window: Option<u64>,
     block_size: Option<u64>,
+    model_type: Option<String>,
+    quantization_config: Option<Quantization>,
     is_causal: Option<bool>,
     use_gemma_norm: Option<bool>,
     is_neox_style: Option<bool>,
@@ -252,6 +281,14 @@ struct RawConfig {
     rope_parameters: Option<RawRopeScaling>,
     dflash_config: Option<RawDflashConfig>,
     architectures: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Quantization {
+    quant_method: String,
+    quant_algo: String,
+    group_size: u64,
+    kv_cache_quant_algo: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -281,9 +318,20 @@ struct RawDflashConfig {
 }
 
 fn validate_supported_features(raw: &RawConfig) -> Result<(), DraftError> {
-    if raw.is_causal != Some(true) {
+    let block = raw.is_causal == Some(false);
+    if block && (raw.model_type.as_deref() != Some("qwen3") || raw.architectures.is_none()) {
         return Err(DraftError::Unsupported(
-            "only causal attention is supported (is_causal must be true)".to_string(),
+            "block attention requires a qwen3 DFlash2 checkpoint".into(),
+        ));
+    }
+    if let Some(q) = &raw.quantization_config
+        && (q.quant_method != "modelopt"
+            || q.quant_algo != "W4A16_NVFP4"
+            || q.group_size != 16
+            || q.kv_cache_quant_algo.is_some())
+    {
+        return Err(DraftError::Unsupported(
+            "unsupported draft quantization".into(),
         ));
     }
     if raw.use_gemma_norm == Some(true) {
@@ -297,7 +345,7 @@ fn validate_supported_features(raw: &RawConfig) -> Result<(), DraftError> {
             "non-NeoX rotary embedding is not supported".to_string(),
         ));
     }
-    if neox_style != Some(true) {
+    if !block && neox_style != Some(true) {
         return Err(DraftError::Config(
             "missing config field: is_neox_style/rope_is_neox_style".to_string(),
         ));
@@ -339,6 +387,7 @@ fn validate_supported_features(raw: &RawConfig) -> Result<(), DraftError> {
         .ok_or_else(|| DraftError::Config("missing config field: dflash_config".to_string()))?;
     match dflash.attention_mode.as_deref() {
         Some("gqa") => {}
+        None if block => {}
         Some(other) => {
             return Err(DraftError::Unsupported(format!(
                 "attention_mode={other:?} is not supported"
@@ -424,12 +473,9 @@ fn required_usize(value: Option<u64>, field: &str) -> Result<usize, DraftError> 
 
 fn required_f32(value: Option<f64>, field: &str) -> Result<f32, DraftError> {
     let raw = value.ok_or_else(|| DraftError::Config(format!("missing config field: {field}")))?;
-    if !raw.is_finite() {
-        return Err(DraftError::Config(format!(
-            "config field {field} must be finite"
-        )));
-    }
-    Ok(raw as f32)
+    kestrel_weights::checked_f32(raw).ok_or_else(|| {
+        DraftError::Config(format!("config field {field} is outside the FP32 range"))
+    })
 }
 
 fn require_positive(value: usize, field: &str) -> Result<(), DraftError> {
@@ -503,6 +549,13 @@ mod tests {
 
     fn parse(value: &Value) -> Result<DraftConfig, DraftError> {
         DraftConfig::from_json_str(&value.to_string())
+    }
+
+    #[test]
+    fn overflowing_attention_width_is_a_config_error() {
+        let mut value = base_config();
+        value["num_attention_heads"] = json!(usize::MAX - 1);
+        assert!(matches!(parse(&value), Err(DraftError::Config(_))));
     }
 
     #[test]
@@ -593,6 +646,18 @@ mod tests {
     }
 
     #[test]
+    fn output_multiplier_preserves_explicit_zero_and_rejects_underflow() {
+        let mut config = base_config();
+        config["dflash_config"]["output_multiplier"] = serde_json::json!(0.0);
+        assert_eq!(
+            parse(&config).expect("explicit zero").output_multiplier,
+            0.0
+        );
+        config["dflash_config"]["output_multiplier"] = serde_json::json!(1e-100);
+        assert!(parse(&config).is_err());
+    }
+
+    #[test]
     fn rejects_invalid_geometry_and_missing_fields() {
         let mut value = base_config();
         value["hidden_size"] = json!(2049);
@@ -644,5 +709,30 @@ mod tests {
             DraftConfig::from_json_str("[]"),
             Err(DraftError::Config(_))
         ));
+    }
+
+    #[test]
+    fn parses_block_attention_with_projected_queries_and_packed_weights() {
+        let value = json!({
+            "architectures":["DFlash2DraftModel"],"model_type":"qwen3","is_causal":false,
+            "hidden_size":6656,"vocab_size":202048,"num_hidden_layers":5,
+            "num_attention_heads":32,"num_key_value_heads":8,"head_dim":128,
+            "intermediate_size":19968,"rms_norm_eps":1e-5,"sliding_window":2048,
+            "rope_parameters":{"rope_theta":500000.0,"rope_type":"default"},
+            "quantization_config":{"quant_method":"modelopt","quant_algo":"W4A16_NVFP4","group_size":16},
+            "dflash_config":{"block_size":16,"mask_token_id":201818,"target_layer_ids":[1,13,25,37,49],
+            "conv_kernel_size":2,"conv_group_size":16,"selector_rank":256,"selector_top_k":16}
+        });
+        let c = parse(&value).unwrap();
+        assert!(!c.is_causal && c.nvfp4);
+        assert_eq!(c.q_dim(), 4096);
+        assert_eq!(c.rope_theta, 500000.0);
+        assert_eq!(c.output_multiplier, 1.0);
+        let mut unaligned = c.clone();
+        unaligned.intermediate_size += 1;
+        assert!(unaligned.validate().is_err());
+        let mut bad = value;
+        bad["quantization_config"]["group_size"] = json!(32);
+        assert!(parse(&bad).is_err());
     }
 }

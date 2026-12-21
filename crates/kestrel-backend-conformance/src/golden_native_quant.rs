@@ -134,10 +134,11 @@ fn set_f32(bytes: &mut [u8], offset: usize, value: f32) {
     bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }
 
-fn gguf_block(quant: GgufQuantType, seed: usize) -> Vec<u8> {
+fn gguf_block(quant: GgufQuantType, seed: usize) -> Result<Vec<u8>, String> {
     let mut bytes: Vec<u8> = (0..quant.block_bytes())
-        .map(|index| ((index * 29 + seed * 47 + 7) % 251) as u8)
-        .collect();
+        .map(|index| u8::try_from((index * 29 + (seed % 251) * 47 + 7) % 251))
+        .collect::<Result<_, _>>()
+        .map_err(|_| "GGUF fixture byte out of range")?;
     match quant {
         GgufQuantType::Q4_0 => set_f16(&mut bytes, 0, F16_SIXTYFOURTH),
         GgufQuantType::Q4_1 => {
@@ -171,8 +172,8 @@ fn gguf_block(quant: GgufQuantType, seed: usize) -> Vec<u8> {
             bytes[4..16].fill(0x01);
         }
         GgufQuantType::Q6_K => {
-            for (index, slot) in bytes[192..208].iter_mut().enumerate() {
-                *slot = ((index % 5) as i8 - 2) as u8;
+            for (slot, scale) in bytes[192..208].iter_mut().zip((-2i8..=2).cycle()) {
+                *slot = scale.cast_unsigned();
             }
             set_f16(&mut bytes, 208, F16_TWO_TO_NEG_10);
         }
@@ -196,7 +197,7 @@ fn gguf_block(quant: GgufQuantType, seed: usize) -> Vec<u8> {
             bytes[55] = (bytes[55] & 0x0F) | 0x10;
         }
     }
-    bytes
+    Ok(bytes)
 }
 
 /// Builds a deterministic raw native block matrix and its dequantized FP32
@@ -222,7 +223,10 @@ pub(crate) fn fixture(
             let mut data = Vec::with_capacity(rows * blocks_per_row * block_bytes);
             for row in 0..rows {
                 for block in 0..blocks_per_row {
-                    data.extend_from_slice(&gguf_block(quant, seed + row * blocks_per_row + block));
+                    data.extend_from_slice(&gguf_block(
+                        quant,
+                        seed + row * blocks_per_row + block,
+                    )?);
                 }
             }
             let numel = rows

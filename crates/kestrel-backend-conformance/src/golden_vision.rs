@@ -7,6 +7,23 @@ use kestrel_vision_ext::{
     KESTREL_VISION_SPATIAL_MERGE_FLAG_PIXEL_SHUFFLE,
 };
 
+pub(crate) struct AttentionHeads {
+    pub(crate) num_q_heads: usize,
+    pub(crate) num_kv_heads: usize,
+    pub(crate) head_dim: usize,
+}
+
+pub(crate) struct RotaryTables<'a> {
+    pub(crate) cos: &'a [f32],
+    pub(crate) sin: &'a [f32],
+}
+
+pub(crate) struct AttentionInputs<'a> {
+    pub(crate) q: &'a [f32],
+    pub(crate) k: &'a [f32],
+    pub(crate) v: &'a [f32],
+}
+
 const SQRT_2_OVER_PI: f64 = 0.797_884_560_802_865_4;
 
 pub(crate) fn erf_f64(x: f64) -> f64 {
@@ -27,9 +44,7 @@ pub(crate) fn erf_f64(x: f64) -> f64 {
 
 pub(crate) fn normalize_patchify_golden(
     bytes: &[u8],
-    num_patches: usize,
-    patch_size: usize,
-    temporal: usize,
+    [num_patches, patch_size, temporal]: [usize; 3],
     mean: [f32; 3],
     std: [f32; 3],
     flags: u32,
@@ -113,21 +128,21 @@ pub(crate) fn gelu_golden(input: &[f32], tanh_approx: bool) -> Vec<f64> {
         .collect()
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Keep operation parameters in backend contract order"
-)]
 pub(crate) fn rope_2d_golden(
     q: &[f32],
     k: &[f32],
-    cos: &[f32],
-    sin: &[f32],
+    tables: RotaryTables<'_>,
     tokens: usize,
-    num_q_heads: usize,
-    num_kv_heads: usize,
-    head_dim: usize,
+    heads: AttentionHeads,
     neox: bool,
 ) -> (Vec<f64>, Vec<f64>) {
+    let AttentionHeads {
+        num_q_heads,
+        num_kv_heads,
+        head_dim,
+    } = heads;
+    let RotaryTables { cos, sin } = tables;
+
     let half = head_dim / 2;
     let rotate = |values: &[f32], heads: usize| -> Vec<f64> {
         let mut out: Vec<f64> = values.iter().map(|&v| f64::from(v)).collect();
@@ -154,21 +169,20 @@ pub(crate) fn rope_2d_golden(
     (rotate(q, num_q_heads), rotate(k, num_kv_heads))
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Keep operation parameters in backend contract order"
-)]
 pub(crate) fn varlen_sdpa_golden(
-    q: &[f32],
-    k: &[f32],
-    v: &[f32],
+    inputs: AttentionInputs<'_>,
     cu_seqlens: &[i32],
-    num_q_heads: usize,
-    num_kv_heads: usize,
-    head_dim: usize,
+    heads: AttentionHeads,
     softmax_scale: f32,
     causal: bool,
 ) -> Vec<f64> {
+    let AttentionHeads {
+        num_q_heads,
+        num_kv_heads,
+        head_dim,
+    } = heads;
+    let AttentionInputs { q, k, v } = inputs;
+
     let total_tokens = q.len() / (num_q_heads * head_dim);
     let group = num_q_heads / num_kv_heads;
     let mut out = vec![0.0_f64; total_tokens * num_q_heads * head_dim];
@@ -224,7 +238,7 @@ pub(crate) fn spatial_merge_golden(
     let m2 = merge_size * merge_size;
     let total_merged: usize = grids
         .iter()
-        .map(|&(gh, gw)| ((gh / merge_size as i32) * (gw / merge_size as i32)) as usize)
+        .map(|&(gh, gw)| (gh as usize / merge_size) * (gw as usize / merge_size))
         .sum();
     let pixel_shuffle = flags & KESTREL_VISION_SPATIAL_MERGE_FLAG_PIXEL_SHUFFLE != 0;
     let mut out = vec![0.0_f64; total_merged * hidden_size * m2];

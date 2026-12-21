@@ -52,7 +52,6 @@ pub(crate) fn gqa_attention(
     let head_dim = config.head_dim;
     let num_heads = config.num_attention_heads;
     let num_kv_heads = config.num_key_value_heads;
-    let repeats = num_heads / num_kv_heads;
     let q_dim = config.q_dim();
     let kv_dim = config.kv_dim();
     let rows = args.rows;
@@ -116,11 +115,6 @@ pub(crate) fn gqa_attention(
         }
     }
 
-    let mut active_slot = vec![None; context_len];
-    for (slot, &context_row) in args.context_active.iter().enumerate() {
-        active_slot[context_row] = Some(slot);
-    }
-
     let keys = TokenVectors {
         context_active: &k_context_active,
         block: &k_block,
@@ -133,6 +127,42 @@ pub(crate) fn gqa_attention(
         num_kv_heads,
         head_dim,
     };
+    let (attention_concat, probability_trace) = attend_block(config, &args, &q, keys, values);
+    let output = linear(&attention_concat, rows, q_dim, &weights.o_proj, hidden);
+    let trace = if args.capture_trace {
+        Some(AttentionTrace {
+            q_after_rope: q,
+            k_context_after_rope: k_context_full,
+            v_context: v_context_full,
+            k_block_after_rope: k_block,
+            v_block,
+            weights: probability_trace.unwrap_or_default(),
+        })
+    } else {
+        None
+    };
+    (output, trace)
+}
+
+fn attend_block(
+    config: &DraftConfig,
+    args: &AttentionArgs<'_>,
+    q: &[f32],
+    keys: TokenVectors<'_>,
+    values: TokenVectors<'_>,
+) -> (Vec<f32>, Option<Vec<f32>>) {
+    let head_dim = config.head_dim;
+    let num_heads = config.num_attention_heads;
+    let num_kv_heads = config.num_key_value_heads;
+    let repeats = num_heads / num_kv_heads;
+    let q_dim = config.q_dim();
+    let rows = args.rows;
+    let context_len = args.context_positions.len();
+    let mut active_slot = vec![None; context_len];
+    for (slot, &context_row) in args.context_active.iter().enumerate() {
+        active_slot[context_row] = Some(slot);
+    }
+
     let scale = (head_dim as f64).powf(-0.5) as f32;
     let mut attention_concat = vec![0.0f32; rows * q_dim];
     let mut probability_trace = if args.capture_trace {
@@ -143,8 +173,7 @@ pub(crate) fn gqa_attention(
 
     for query_row in 0..rows {
         let query_position = args.block_positions[query_row];
-        let visible_blocks =
-            visible_block_rows(query_row, args.block_positions, config.sliding_window);
+        let visible_blocks = visible_block_rows(query_row, args.block_positions, config);
         let (visible_active, visible_zero_rows, zero_context_count) = visible_context_rows(
             query_position,
             args.context_positions,
@@ -209,20 +238,7 @@ pub(crate) fn gqa_attention(
         }
     }
 
-    let output = linear(&attention_concat, rows, q_dim, &weights.o_proj, hidden);
-    let trace = if args.capture_trace {
-        Some(AttentionTrace {
-            q_after_rope: q,
-            k_context_after_rope: k_context_full,
-            v_context: v_context_full,
-            k_block_after_rope: k_block,
-            v_block,
-            weights: probability_trace.unwrap_or_default(),
-        })
-    } else {
-        None
-    };
-    (output, trace)
+    (attention_concat, probability_trace)
 }
 
 fn project_context_keys(
@@ -272,14 +288,16 @@ fn is_visible(query_position: i64, key_position: i64, sliding_window: usize) -> 
 fn visible_block_rows(
     query_row: usize,
     block_positions: &[i64],
-    sliding_window: usize,
+    config: &DraftConfig,
 ) -> Vec<usize> {
     let query_position = block_positions[query_row];
     block_positions
         .iter()
         .enumerate()
         .filter_map(|(row, &position)| {
-            is_visible(query_position, position, sliding_window).then_some(row)
+            (is_visible(query_position, position, config.sliding_window)
+                || (!config.is_causal && position > query_position))
+                .then_some(row)
         })
         .collect()
 }

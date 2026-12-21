@@ -165,7 +165,8 @@ fn slice_bound(len: usize, arg: Option<&Value>, default: i64) -> Result<usize, E
     };
     let len = len as i64;
     let adjusted = if index < 0 { index + len } else { index };
-    Ok(adjusted.clamp(0, len) as usize)
+    usize::try_from(adjusted.clamp(0, len))
+        .map_err(|_| invalid_argument("slice index exceeds platform size"))
 }
 
 fn strip(text: &str, args: &[Value], side: StripSide) -> Result<Value, Error> {
@@ -236,7 +237,8 @@ fn replace(text: &str, args: &[Value]) -> Result<Value, Error> {
             if count < 0 {
                 text.replace(old, new)
             } else {
-                text.replacen(old, new, count as usize)
+                // A count above usize::MAX cannot limit a Rust string.
+                text.replacen(old, new, usize::try_from(count).unwrap_or(usize::MAX))
             }
         }
     };

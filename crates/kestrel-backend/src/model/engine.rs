@@ -272,103 +272,9 @@ impl ModelEngine {
             ))
         })?;
 
-        let mut raw_media_arrays: Vec<Vec<KestrelModelMediaItem>> =
-            Vec::with_capacity(requests.len());
-        for (index, request) in requests.iter().enumerate() {
-            validate_model_media(request, index)?;
-            let mut raw_items = Vec::with_capacity(request.media.len());
-            for media in &request.media {
-                let visual_token_count =
-                    u32_from_usize(media.visual_token_positions.len(), "visual_token_count")?;
-                raw_items.push(KestrelModelMediaItem {
-                    struct_size: kestrel_backend_abi::abi_size::<KestrelModelMediaItem>(),
-                    flags: 0,
-                    media_index: media.media_index,
-                    kind: media.kind,
-                    width: media.width,
-                    height: media.height,
-                    frame_count: media.frame_count,
-                    grid_t: media.grid_t,
-                    grid_h: media.grid_h,
-                    grid_w: media.grid_w,
-                    token_offset: media.token_offset,
-                    token_count: media.token_count,
-                    visual_token_count,
-                    reserved0: 0,
-                    content_hash: media.content_hash,
-                    pixels: KestrelModelBytes {
-                        data: if media.pixels.is_empty() {
-                            null()
-                        } else {
-                            media.pixels.as_ptr()
-                        },
-                        length: media.pixels.len() as u64,
-                    },
-                    visual_token_positions: KestrelModelTokenSpan {
-                        data: if media.visual_token_positions.is_empty() {
-                            null()
-                        } else {
-                            media.visual_token_positions.as_ptr()
-                        },
-                        length: media.visual_token_positions.len() as u64,
-                    },
-                });
-            }
-            raw_media_arrays.push(raw_items);
-        }
-
-        let mut raw_requests = Vec::with_capacity(requests.len());
-        for (index, request) in requests.iter().enumerate() {
-            let max_new_tokens = u32_from_usize(request.max_new_tokens, "max_new_tokens")?;
-            if max_new_tokens == 0 {
-                return Err(BackendError::invalid_argument(format!(
-                    "request {index} max_new_tokens must be at least 1"
-                )));
-            }
-            if let Some(budget) = request.thinking_budget {
-                usize::try_from(budget.max_tokens).map_err(|_| {
-                    BackendError::invalid_argument(format!(
-                        "request {index} thinking_budget max_tokens {} does not fit in usize",
-                        budget.max_tokens
-                    ))
-                })?;
-            }
-            if !request.min_p.is_finite() || !(0.0..=1.0).contains(&request.min_p) {
-                return Err(BackendError::invalid_argument(format!(
-                    "request {index} min_p {} must be finite in [0, 1]",
-                    request.min_p
-                )));
-            }
-            let prompt_len = u32_from_usize(request.prompt.len(), "prompt_len")?;
-            let stop_len = u32_from_usize(request.stop_tokens.len(), "stop_len")?;
-            let mut raw = empty_model_request();
-            raw.prompt = if request.prompt.is_empty() {
-                null()
-            } else {
-                request.prompt.as_ptr()
-            };
-            raw.prompt_len = prompt_len;
-            raw.max_new_tokens = max_new_tokens;
-            raw.temperature = request.temperature;
-            raw.top_p = request.top_p;
-            raw.top_k = request.top_k;
-            raw.min_p = request.min_p;
-            raw.seed = request.seed;
-            raw.stop_tokens = if request.stop_tokens.is_empty() {
-                null()
-            } else {
-                request.stop_tokens.as_ptr()
-            };
-            raw.stop_len = stop_len;
-            raw.media = if raw_media_arrays[index].is_empty() {
-                null()
-            } else {
-                raw_media_arrays[index].as_ptr()
-            };
-            raw.media_count = u32_from_usize(raw_media_arrays[index].len(), "media_count")?;
-            raw_requests.push(raw);
-        }
-
+        // Keep the backing arrays alive for the entire synchronous ABI call.
+        let raw_media_arrays = Self::encode_media(requests)?;
+        let raw_requests = Self::encode_requests(requests, &raw_media_arrays)?;
         let pass_session_ids = requests.iter().any(|r| r.session_id != 0);
         let session_ids: Vec<u64> = if pass_session_ids {
             requests.iter().map(|request| request.session_id).collect()
@@ -458,6 +364,116 @@ impl ModelEngine {
             });
         }
         Ok(outputs)
+    }
+
+    fn encode_media(
+        requests: &[ModelGenerateRequest],
+    ) -> Result<Vec<Vec<KestrelModelMediaItem>>, BackendError> {
+        let mut raw_media_arrays: Vec<Vec<KestrelModelMediaItem>> =
+            Vec::with_capacity(requests.len());
+        for (index, request) in requests.iter().enumerate() {
+            validate_model_media(request, index)?;
+            let mut raw_items = Vec::with_capacity(request.media.len());
+            for media in &request.media {
+                let visual_token_count =
+                    u32_from_usize(media.visual_token_positions.len(), "visual_token_count")?;
+                raw_items.push(KestrelModelMediaItem {
+                    struct_size: kestrel_backend_abi::abi_size::<KestrelModelMediaItem>(),
+                    flags: 0,
+                    media_index: media.media_index,
+                    kind: media.kind,
+                    width: media.width,
+                    height: media.height,
+                    frame_count: media.frame_count,
+                    grid_t: media.grid_t,
+                    grid_h: media.grid_h,
+                    grid_w: media.grid_w,
+                    token_offset: media.token_offset,
+                    token_count: media.token_count,
+                    visual_token_count,
+                    reserved0: 0,
+                    content_hash: media.content_hash,
+                    pixels: KestrelModelBytes {
+                        data: if media.pixels.is_empty() {
+                            null()
+                        } else {
+                            media.pixels.as_ptr()
+                        },
+                        length: media.pixels.len() as u64,
+                    },
+                    visual_token_positions: KestrelModelTokenSpan {
+                        data: if media.visual_token_positions.is_empty() {
+                            null()
+                        } else {
+                            media.visual_token_positions.as_ptr()
+                        },
+                        length: media.visual_token_positions.len() as u64,
+                    },
+                });
+            }
+            raw_media_arrays.push(raw_items);
+        }
+
+        Ok(raw_media_arrays)
+    }
+
+    fn encode_requests(
+        requests: &[ModelGenerateRequest],
+        raw_media_arrays: &[Vec<KestrelModelMediaItem>],
+    ) -> Result<Vec<kestrel_model_abi::KestrelModelRequest>, BackendError> {
+        let mut raw_requests = Vec::with_capacity(requests.len());
+        for (index, request) in requests.iter().enumerate() {
+            let max_new_tokens = u32_from_usize(request.max_new_tokens, "max_new_tokens")?;
+            if max_new_tokens == 0 {
+                return Err(BackendError::invalid_argument(format!(
+                    "request {index} max_new_tokens must be at least 1"
+                )));
+            }
+            if let Some(budget) = request.thinking_budget {
+                usize::try_from(budget.max_tokens).map_err(|_| {
+                    BackendError::invalid_argument(format!(
+                        "request {index} thinking_budget max_tokens {} does not fit in usize",
+                        budget.max_tokens
+                    ))
+                })?;
+            }
+            if !request.min_p.is_finite() || !(0.0..=1.0).contains(&request.min_p) {
+                return Err(BackendError::invalid_argument(format!(
+                    "request {index} min_p {} must be finite in [0, 1]",
+                    request.min_p
+                )));
+            }
+            let prompt_len = u32_from_usize(request.prompt.len(), "prompt_len")?;
+            let stop_len = u32_from_usize(request.stop_tokens.len(), "stop_len")?;
+            let mut raw = empty_model_request();
+            raw.prompt = if request.prompt.is_empty() {
+                null()
+            } else {
+                request.prompt.as_ptr()
+            };
+            raw.prompt_len = prompt_len;
+            raw.max_new_tokens = max_new_tokens;
+            raw.temperature = request.temperature;
+            raw.top_p = request.top_p;
+            raw.top_k = request.top_k;
+            raw.min_p = request.min_p;
+            raw.seed = request.seed;
+            raw.stop_tokens = if request.stop_tokens.is_empty() {
+                null()
+            } else {
+                request.stop_tokens.as_ptr()
+            };
+            raw.stop_len = stop_len;
+            raw.media = if raw_media_arrays[index].is_empty() {
+                null()
+            } else {
+                raw_media_arrays[index].as_ptr()
+            };
+            raw.media_count = u32_from_usize(raw_media_arrays[index].len(), "media_count")?;
+            raw_requests.push(raw);
+        }
+
+        Ok(raw_requests)
     }
 
     pub fn stats(&self) -> Result<ModelStats, BackendError> {

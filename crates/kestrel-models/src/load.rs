@@ -341,32 +341,9 @@ impl<'a> Loader<'a> {
     }
 
     fn rotary_cache(&self, config: &DenseConfig, max_context: usize) -> Result<Buffer, ModelError> {
-        let head_dim = config.head_dim;
-        let half = head_dim / 2;
-        let total = max_context.checked_mul(head_dim).ok_or_else(|| {
-            ModelError::Backend("rotary cache element count overflows usize".to_string())
-        })?;
-        let mut values = Vec::new();
-        values.try_reserve_exact(total).map_err(|_| {
-            ModelError::Backend("failed to allocate rotary cache host values".to_string())
-        })?;
-        values.resize(total, 0.0f32);
-        let inv_freq: Vec<f64> = (0..half)
-            .map(|index| {
-                let exponent = -2.0 * index as f64 / head_dim as f64;
-                config.rope_theta.powf(exponent)
-            })
-            .collect();
-        for position in 0..max_context {
-            let row_start = position * head_dim;
-            let row = &mut values[row_start..row_start + head_dim];
-            let position_f64 = position as f64;
-            for (index, &frequency) in inv_freq.iter().enumerate() {
-                let angle = position_f64 * frequency;
-                row[index] = angle.cos() as f32;
-                row[half + index] = angle.sin() as f32;
-            }
-        }
+        let values =
+            kestrel_weights::rotary_cache_values(max_context, config.head_dim, config.rope_theta)
+                .map_err(|error| ModelError::Backend(error.to_string()))?;
         let bytes = device::f32s_to_ne_bytes(&values);
         device::upload_bytes(self.ctx, self.stream, &bytes)
     }

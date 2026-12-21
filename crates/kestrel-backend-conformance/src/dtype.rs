@@ -6,11 +6,11 @@ use kestrel_backend_abi::{
 };
 
 const F16_SIGN_MASK: u32 = 0x8000;
-const F16_EXP_MASK: u32 = 0x7C00;
+const F16_EXP_MASK: u16 = 0x7C00;
 const F16_MANT_MASK: u32 = 0x03FF;
-const F16_IMPLICIT_BIT: u32 = 0x0400;
+const F16_IMPLICIT_BIT: u16 = 0x0400;
 const F16_QUIET_NAN_BIT: u16 = 0x0200;
-const F16_EXP_BIAS: i32 = 15;
+const F16_EXP_BIAS: u16 = 15;
 const F16_MIN_NORMAL_EXP: i32 = -14;
 const F16_MAX_NORMAL_EXP: i32 = 15;
 const F16_SUBNORMAL_LIMIT_EXP: i32 = -25;
@@ -18,9 +18,22 @@ const F16_MANT_SHIFT: u32 = 13;
 const F32_EXP_MASK_ALL: u32 = 0xFF;
 const F32_INF_BITS: u32 = 0x7F80_0000;
 const F32_MANT_MASK: u32 = 0x007F_FFFF;
-const F32_EXP_BIAS: i32 = 127;
+const F32_EXP_BIAS: u16 = 127;
 const BF16_QUIET_NAN_BIT: u16 = 0x0040;
 const BF16_ROUND_MASK: u32 = 0x7FFF;
+
+/// Golden models use binary64 arithmetic between FP32 tensor writes.
+pub(crate) fn round_f32(value: f64) -> f32 {
+    value as f32
+}
+
+pub(crate) fn dot_f32(left: &[f32], right: &[f32]) -> f32 {
+    let mut sum = 0.0;
+    for (&a, &b) in left.iter().zip(right) {
+        sum += f64::from(a) * f64::from(b);
+    }
+    round_f32(sum)
+}
 
 pub(crate) fn elem_size(dtype: u32) -> Result<u64, String> {
     match dtype {
@@ -62,51 +75,51 @@ pub(crate) fn f16_bits_to_f32(bits: u16) -> f32 {
         }
         let mut normalized = mant;
         let mut unbiased = F16_MIN_NORMAL_EXP;
-        while normalized & F16_IMPLICIT_BIT == 0 {
+        while normalized & u32::from(F16_IMPLICIT_BIT) == 0 {
             normalized <<= 1;
             unbiased -= 1;
         }
-        let f32_exp = ((unbiased + F32_EXP_BIAS) as u32) << 23;
+        let f32_exp = ((unbiased + i32::from(F32_EXP_BIAS)) as u32) << 23;
         let fraction = (normalized & F16_MANT_MASK) << F16_MANT_SHIFT;
         return f32::from_bits(sign | f32_exp | fraction);
     }
     if exp == 0x1F {
         return f32::from_bits(sign | F32_INF_BITS | (mant << F16_MANT_SHIFT));
     }
-    let f32_exp = ((exp as i32 - F16_EXP_BIAS + F32_EXP_BIAS) as u32) << 23;
+    let f32_exp = (exp + u32::from(F32_EXP_BIAS - F16_EXP_BIAS)) << 23;
     f32::from_bits(sign | f32_exp | (mant << F16_MANT_SHIFT))
 }
 
 pub(crate) fn f32_to_f16_bits(value: f32) -> u16 {
     let bits = value.to_bits();
     let sign = ((bits >> 16) & F16_SIGN_MASK) as u16;
-    let exp = ((bits >> 23) & F32_EXP_MASK_ALL) as i32;
+    let exp = ((bits >> 23) & F32_EXP_MASK_ALL) as u16;
     let mant = bits & F32_MANT_MASK;
-    if exp == F32_EXP_MASK_ALL as i32 {
+    if u32::from(exp) == F32_EXP_MASK_ALL {
         if mant == 0 {
-            return sign | F16_EXP_MASK as u16;
+            return sign | F16_EXP_MASK;
         }
         let payload = (mant >> F16_MANT_SHIFT) as u16 | F16_QUIET_NAN_BIT;
-        return sign | F16_EXP_MASK as u16 | payload;
+        return sign | F16_EXP_MASK | payload;
     }
     if exp == 0 {
         return sign;
     }
-    let unbiased = exp - F32_EXP_BIAS;
+    let unbiased = i32::from(exp) - i32::from(F32_EXP_BIAS);
     if unbiased > F16_MAX_NORMAL_EXP {
-        return sign | F16_EXP_MASK as u16;
+        return sign | F16_EXP_MASK;
     }
     if unbiased >= F16_MIN_NORMAL_EXP {
-        let mut half_exp = (unbiased + F16_EXP_BIAS) as u32;
+        let mut half_exp = exp - (F32_EXP_BIAS - F16_EXP_BIAS);
         let rounded = round_shift_right(mant, F16_MANT_SHIFT);
-        if rounded >= F16_IMPLICIT_BIT {
+        if rounded >= u32::from(F16_IMPLICIT_BIT) {
             half_exp += 1;
             if half_exp >= 0x1F {
-                return sign | F16_EXP_MASK as u16;
+                return sign | F16_EXP_MASK;
             }
-            return sign | ((half_exp as u16) << 10);
+            return sign | (half_exp << 10);
         }
-        return sign | ((half_exp as u16) << 10) | rounded as u16;
+        return sign | (half_exp << 10) | (rounded & F16_MANT_MASK) as u16;
     }
     if unbiased < F16_SUBNORMAL_LIMIT_EXP {
         return sign;
@@ -114,10 +127,10 @@ pub(crate) fn f32_to_f16_bits(value: f32) -> u16 {
     let full = mant | (1u32 << 23);
     let shift = (-unbiased - 1) as u32;
     let rounded = round_shift_right(full, shift);
-    if rounded >= F16_IMPLICIT_BIT {
-        return sign | F16_IMPLICIT_BIT as u16;
+    if rounded >= u32::from(F16_IMPLICIT_BIT) {
+        return sign | F16_IMPLICIT_BIT;
     }
-    sign | rounded as u16
+    sign | (rounded & F16_MANT_MASK) as u16
 }
 
 pub(crate) fn bf16_bits_to_f32(bits: u16) -> f32 {
@@ -319,7 +332,9 @@ mod tests {
     #[test]
     fn bf16_decode_and_round_trip() {
         assert_eq!(bf16_bits_to_f32(0x3F80), 1.0);
-        assert_eq!(bf16_bits_to_f32(0x0001), 2f32.powi(-133));
+        // The smallest BF16 subnormal is 2^-133. A reciprocal of 2^133
+        // overflows the intermediate FP32 denominator on some platforms.
+        assert_eq!(bf16_bits_to_f32(0x0001).to_bits(), 0x0001_0000);
         assert_eq!(bf16_bits_to_f32(0x8000).to_bits(), (-0.0f32).to_bits());
         assert!(bf16_bits_to_f32(0x7F80).is_infinite());
         assert!(bf16_bits_to_f32(0x7FC0).is_nan());

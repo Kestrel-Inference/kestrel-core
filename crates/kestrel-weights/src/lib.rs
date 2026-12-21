@@ -12,14 +12,16 @@ mod hf_quant;
 mod mx;
 mod nvfp4;
 mod reader;
+mod rotary;
+pub use rotary::rotary_cache_values;
 
 pub use affine::{
     W4_GROUP_SIZE, dequantize_w4_group32, dequantize_w8_per_channel, quantize_w4_group32,
     quantize_w8_per_channel,
 };
 pub use convert::{
-    append_f32_le_bytes_to_dtype, convert_tensor_bytes, decode_to_f32, dtype_size_bytes,
-    encode_f32_values,
+    append_f32_le_bytes_to_dtype, checked_f32, convert_tensor_bytes, decode_to_f32,
+    dtype_size_bytes, encode_f32_values,
 };
 pub use fingerprint::SourceFingerprint;
 pub use fp8::{
@@ -27,8 +29,7 @@ pub use fp8::{
 };
 pub use fp8_block::{
     dequantize_fp8_block_chunk_f32, dequantize_fp8_block_rows_f32, dequantize_fp8_block_to_f32,
-    dequantize_fp8_block_values_f32, fp8_block_scale, fp8_scale_bytes_to_f32, fp8_scale_dims,
-    infer_fp8_block_size,
+    dequantize_fp8_block_values_f32, fp8_scale_bytes_to_f32, fp8_scale_dims, infer_fp8_block_size,
 };
 pub use gguf_quant::{
     GgufQuantError, GgufQuantType, dequantize_gguf_quant_f32, gguf_quant_block_info,

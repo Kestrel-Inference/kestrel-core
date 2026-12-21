@@ -100,14 +100,29 @@ pub fn estimate_weight_bytes(
     let conv_width = product(&[kernel, 2, groups], "dflash2 conv width")?;
     let mode = options.dense;
 
-    let fc_tap_bytes = prepared_matrix_bytes(hidden, hidden, mode)?;
+    let projection = |rows, cols: u64| {
+        if !config.nvfp4 {
+            return prepared_matrix_bytes(rows, cols, mode);
+        }
+        if !cols.is_multiple_of(16) {
+            return Err(DraftRuntimeError::Weights(
+                "NVFP4 columns must be divisible by 16".into(),
+            ));
+        }
+        checked_add(
+            product(&[rows, cols / 16, 9], "NVFP4 groups")?,
+            F32_BYTES,
+            "NVFP4 global",
+        )
+    };
+    let fc_tap_bytes = projection(hidden, hidden)?;
     let mut matrix_bytes = product(&[fc_tap_bytes, taps], "dflash2 fc bytes")?;
     matrix_bytes = checked_add(
         matrix_bytes,
         prepared_matrix_bytes(rank, hidden, mode)?,
         "dflash2 weight bytes",
     )?;
-    let codebook_bytes = prepared_matrix_bytes(vocab, rank, DraftDenseQuant::Native)?;
+    let codebook_bytes = prepared_matrix_bytes(vocab, rank, options.codebook_mode(config.nvfp4))?;
     matrix_bytes = checked_add(
         matrix_bytes,
         product(&[2, codebook_bytes], "dflash2 codebook bytes")?,
@@ -115,13 +130,13 @@ pub fn estimate_weight_bytes(
     )?;
     let per_layer_matrix = checked_add_many(
         &[
-            prepared_matrix_bytes(q_dim, hidden, mode)?,
-            prepared_matrix_bytes(kv_dim, hidden, mode)?,
-            prepared_matrix_bytes(kv_dim, hidden, mode)?,
-            prepared_matrix_bytes(hidden, q_dim, mode)?,
+            projection(q_dim, hidden)?,
+            projection(kv_dim, hidden)?,
+            projection(kv_dim, hidden)?,
+            projection(hidden, q_dim)?,
             prepared_matrix_bytes(conv_width, hidden, mode)?,
-            prepared_matrix_bytes(two_intermediate, hidden, mode)?,
-            prepared_matrix_bytes(hidden, intermediate, mode)?,
+            projection(two_intermediate, hidden)?,
+            projection(hidden, intermediate)?,
             prepared_matrix_bytes(conv_width, hidden, mode)?,
         ],
         "dflash2 layer weight bytes",
@@ -200,8 +215,8 @@ pub fn estimate_state_bytes(
 }
 
 /// Planned bytes for the persistent draft forward workspace (all activation,
-/// projection, metadata, and rotary-cache buffers allocated by
-/// `DraftRuntime::load*`; per-slot ring KV state is counted separately).
+/// projection and metadata buffers, plus the full rotary-cache ceiling even
+/// when the device table is still small). Ring KV state is counted separately.
 pub fn estimate_workspace_bytes(
     config: &DraftConfig,
     compute_dtype: u32,
@@ -213,7 +228,6 @@ pub fn estimate_workspace_bytes(
             "max_context must be positive for draft workspace planning".to_string(),
         ));
     }
-    let _elem_size = compute_elem_size(compute_dtype)?;
     let block = config.block_size;
     let rows = block - 1;
     let chunk = super::workspace::CONTEXT_CHUNK.max(block);
@@ -251,122 +265,44 @@ pub fn estimate_workspace_bytes(
         };
 
     // Block workspace activations.
-    add(elem_bytes(
-        product(&[b, hidden], "hidden_a")?,
-        elem_size,
-        "hidden_a",
-    )?)?;
-    add(elem_bytes(
-        product(&[b, hidden], "hidden_b")?,
-        elem_size,
-        "hidden_b",
-    )?)?;
-    add(elem_bytes(
-        product(&[b, hidden], "norm")?,
-        elem_size,
-        "norm",
-    )?)?;
-    add(elem_bytes(
-        product(&[b, hidden], "conv_in")?,
-        elem_size,
-        "conv_in",
-    )?)?;
-    add(elem_bytes(
-        product(&[b, hidden], "conv_finish")?,
-        elem_size,
-        "conv_finish",
-    )?)?;
-    add(elem_bytes(
-        product(&[b, hidden], "linear_out")?,
-        elem_size,
-        "linear_out",
-    )?)?;
-    add(elem_bytes(
-        product(&[b, conv_width], "delta")?,
-        elem_size,
-        "delta",
-    )?)?;
-    add(elem_bytes(
-        product(&[b, q_dim], "q_raw")?,
-        elem_size,
-        "q_raw",
-    )?)?;
-    add(elem_bytes(product(&[b, q_dim], "q")?, elem_size, "q")?)?;
-    add(elem_bytes(
-        product(&[b, kv_dim], "k_raw")?,
-        elem_size,
-        "k_raw",
-    )?)?;
-    add(elem_bytes(product(&[b, kv_dim], "k")?, elem_size, "k")?)?;
-    add(elem_bytes(product(&[b, kv_dim], "v")?, elem_size, "v")?)?;
-    add(elem_bytes(
-        product(&[b, q_dim], "attn_out")?,
-        elem_size,
-        "attn_out",
-    )?)?;
-    add(elem_bytes(
-        product(&[b, 2, intermediate], "gate_up")?,
-        elem_size,
-        "gate_up",
-    )?)?;
-    add(elem_bytes(
-        product(&[b, intermediate], "mlp_hidden")?,
-        elem_size,
-        "mlp_hidden",
-    )?)?;
-    add(elem_bytes(
-        product(&[b, hidden], "final_hidden")?,
-        elem_size,
-        "final_hidden",
-    )?)?;
-    add(elem_bytes(
-        product(&[r, rank], "hidden_proj")?,
-        elem_size,
-        "hidden_proj",
-    )?)?;
-    add(elem_bytes(
-        product(&[r, vocab], "logits")?,
-        elem_size,
-        "logits",
-    )?)?;
+    for (name, shape) in [
+        ("hidden_a", &[b, hidden][..]),
+        ("hidden_b", &[b, hidden][..]),
+        ("norm", &[b, hidden][..]),
+        ("conv_in", &[b, hidden][..]),
+        ("conv_finish", &[b, hidden][..]),
+        ("linear_out", &[b, hidden][..]),
+        ("delta", &[b, conv_width][..]),
+        ("q_raw", &[b, q_dim][..]),
+        ("q", &[b, q_dim][..]),
+        ("k_raw", &[b, kv_dim][..]),
+        ("k", &[b, kv_dim][..]),
+        ("v", &[b, kv_dim][..]),
+        ("attn_out", &[b, q_dim][..]),
+        ("gate_up", &[b, 2, intermediate][..]),
+        ("mlp_hidden", &[b, intermediate][..]),
+        ("final_hidden", &[b, hidden][..]),
+        ("hidden_proj", &[r, rank][..]),
+        ("logits", &[r, vocab][..]),
+    ] {
+        add(elem_bytes(product(shape, name)?, elem_size, name)?)?;
+    }
     add(elem_bytes(
         product(&[r, top_k], "topk_logits")?,
         4,
         "topk_logits",
     )?)?;
     add(SelectorOutputLayout::new(rows, config.selector_top_k)?.total_bytes)?;
-    add(elem_bytes(
-        product(&[c, hidden], "ctx_proj")?,
-        elem_size,
-        "ctx_proj",
-    )?)?;
-    add(elem_bytes(
-        product(&[c, hidden], "ctx_norm")?,
-        elem_size,
-        "ctx_norm",
-    )?)?;
-    add(elem_bytes(
-        product(&[c, q_dim], "ctx_dummy_q")?,
-        elem_size,
-        "ctx_dummy_q",
-    )?)?;
-    add(elem_bytes(
-        product(&[c, kv_dim], "ctx_k_raw")?,
-        elem_size,
-        "ctx_k_raw",
-    )?)?;
-    add(elem_bytes(
-        product(&[c, kv_dim], "ctx_k")?,
-        elem_size,
-        "ctx_k",
-    )?)?;
-    add(elem_bytes(
-        product(&[c, kv_dim], "ctx_v")?,
-        elem_size,
-        "ctx_v",
-    )?)?;
-
-    // Rotary cache: [max_context + block_size, head_dim] F32.
+    for (name, shape) in [
+        ("ctx_proj", &[c, hidden][..]),
+        ("ctx_norm", &[c, hidden][..]),
+        ("ctx_dummy_q", &[c, q_dim][..]),
+        ("ctx_k_raw", &[c, kv_dim][..]),
+        ("ctx_k", &[c, kv_dim][..]),
+        ("ctx_v", &[c, kv_dim][..]),
+    ] {
+        add(elem_bytes(product(shape, name)?, elem_size, name)?)?;
+    } // Rotary cache: [max_context + block_size, head_dim] F32.
     let rope_positions = max_context
         .checked_add(block)
         .ok_or_else(|| DraftRuntimeError::Weights("dflash2 rope positions overflow".to_string()))?;
@@ -400,6 +336,8 @@ mod tests {
 
     fn tiny_config() -> DraftConfig {
         DraftConfig {
+            is_causal: true,
+            nvfp4: false,
             hidden_size: 32,
             vocab_size: 64,
             num_hidden_layers: 2,
@@ -419,6 +357,36 @@ mod tests {
             selector_top_k: 4,
             output_multiplier: 1.0,
         }
+    }
+
+    #[test]
+    #[ignore = "requires a built CPU backend in KESTREL_REF_PLUGIN_PATH"]
+    fn draft_rope_capacity_tracks_absolute_positions() {
+        let path = std::env::var_os("KESTREL_REF_PLUGIN_PATH").expect("CPU backend");
+        let plugin = kestrel_backend::Plugin::load(std::path::Path::new(&path)).expect("plugin");
+        let ctx = plugin.open_context(0).expect("context");
+        let stream = ctx.create_stream().expect("stream");
+        let config = tiny_config();
+        let mut ws = crate::runtime::workspace::allocate(&ctx, &stream, &config, 4, 1_048_584)
+            .expect("workspace");
+        let cache = &mut ws.rope_cache;
+        assert_eq!(
+            cache.view(8).expect("initial").buffer().len(),
+            16_392 * 8 * 4
+        );
+        cache
+            .ensure(&ctx, &stream, &config, 48_100)
+            .expect("offset");
+        cache.ensure(&ctx, &stream, &config, 8).expect("reuse");
+        assert!(cache.ensure(&ctx, &stream, &config, 1_048_585).is_err());
+        let table = cache.view(8).expect("grown");
+        assert_eq!(table.shape(), &[65_544, 8]);
+        let mut last_row = [0; 32];
+        ctx.copy_d2h(&stream, table.buffer(), 65_543 * 32, &mut last_row)
+            .expect("row");
+        stream.sync().expect("sync");
+        assert_eq!(last_row[..4], (65_543.0f64.cos() as f32).to_ne_bytes());
+        assert_eq!(last_row[16..20], (65_543.0f64.sin() as f32).to_ne_bytes());
     }
 
     #[test]

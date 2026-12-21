@@ -11,8 +11,6 @@ pub mod media;
 pub mod media_tokens;
 pub mod mrope;
 pub mod preprocess;
-mod preprocess_decode;
-mod preprocess_video;
 
 pub use arch::VisionAdapterConfig;
 pub use audio::{

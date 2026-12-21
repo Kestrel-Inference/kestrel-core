@@ -632,39 +632,7 @@ fn parse_tensor_entry(
     let shape_value = object
         .get(SHAPE_FIELD)
         .ok_or_else(|| invalid_format(path_string, format!("tensor '{name}' is missing shape")))?;
-    let shape_array = shape_value.as_array().ok_or_else(|| {
-        invalid_format(
-            path_string,
-            format!("tensor '{name}' shape is not an array"),
-        )
-    })?;
-    if shape_array.len() > MAX_TENSOR_RANK {
-        return Err(invalid_format(
-            path_string,
-            format!(
-                "tensor '{name}' rank {} exceeds limit {MAX_TENSOR_RANK}",
-                shape_array.len()
-            ),
-        ));
-    }
-    let mut shape = Vec::with_capacity(shape_array.len());
-    let mut numel: u64 = 1;
-    for dimension in shape_array {
-        let dim = dimension.as_u64().ok_or_else(|| {
-            invalid_format(
-                path_string,
-                format!("tensor '{name}' shape contains a non-integer dimension"),
-            )
-        })?;
-        numel = numel.checked_mul(dim).ok_or_else(|| {
-            invalid_format(
-                path_string,
-                format!("tensor '{name}' element count overflows u64"),
-            )
-        })?;
-        shape.push(dim);
-    }
-
+    let (shape, numel) = parse_tensor_shape(shape_value, path_string, name)?;
     let offsets_value = object.get(DATA_OFFSETS_FIELD).ok_or_else(|| {
         invalid_format(
             path_string,
@@ -739,6 +707,47 @@ fn parse_tensor_entry(
         data_offset: data_start + start,
         storage: TensorStorage::Direct,
     })
+}
+
+fn parse_tensor_shape(
+    shape_value: &Value,
+    path_string: &str,
+    name: &str,
+) -> Result<(Vec<u64>, u64), WeightError> {
+    let shape_array = shape_value.as_array().ok_or_else(|| {
+        invalid_format(
+            path_string,
+            format!("tensor '{name}' shape is not an array"),
+        )
+    })?;
+    if shape_array.len() > MAX_TENSOR_RANK {
+        return Err(invalid_format(
+            path_string,
+            format!(
+                "tensor '{name}' rank {} exceeds limit {MAX_TENSOR_RANK}",
+                shape_array.len()
+            ),
+        ));
+    }
+    let mut shape = Vec::with_capacity(shape_array.len());
+    let mut numel: u64 = 1;
+    for dimension in shape_array {
+        let dim = dimension.as_u64().ok_or_else(|| {
+            invalid_format(
+                path_string,
+                format!("tensor '{name}' shape contains a non-integer dimension"),
+            )
+        })?;
+        numel = numel.checked_mul(dim).ok_or_else(|| {
+            invalid_format(
+                path_string,
+                format!("tensor '{name}' element count overflows u64"),
+            )
+        })?;
+        shape.push(dim);
+    }
+
+    Ok((shape, numel))
 }
 
 fn safetensors_dtype(dtype_name: &str) -> u32 {

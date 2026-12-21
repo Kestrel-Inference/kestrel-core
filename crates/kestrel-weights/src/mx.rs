@@ -11,7 +11,7 @@
 //! (clamped to `2^-127..=2^127`; all-zero blocks use scale `2^0`), and rounds to
 //! nearest-even. Decoding maps E8M0 `0xFF` to NaN and preserves signed zero.
 
-use crate::fp8::{decode_e4m3, decode_e5m2};
+use crate::fp8::{decode_e4m3, decode_e5m2, f32_to_fp8_e4m3, f32_to_fp8_e5m2};
 
 pub const MX_BLOCK_ELEMENTS: usize = 32;
 
@@ -19,7 +19,7 @@ const SCALE_BYTES: usize = 1;
 const FP4_BLOCK_BYTES: usize = SCALE_BYTES + MX_BLOCK_ELEMENTS / 2;
 const FP8_BLOCK_BYTES: usize = SCALE_BYTES + MX_BLOCK_ELEMENTS;
 
-const E8M0_BIAS: i32 = 127;
+const E8M0_BIAS: u8 = 127;
 const E8M0_NAN_CODE: u8 = 0xFF;
 const E8M0_ZERO_CODE: u8 = 0x00;
 const F32_QUIET_NAN_BITS: u32 = 0x7fc0_0000;
@@ -31,14 +31,13 @@ const E2M1_SIGN_MASK: u8 = 0x08;
 const E2M1_MAGNITUDE_MASK: u8 = 0x07;
 const E2M1_MAX_CODE: u8 = 0x07;
 const E2M1_MAX: f64 = 6.0;
-const E2M1_MAX_FLOOR_LOG2: i32 = 2;
+const E2M1_MAX_FLOOR_LOG2: u8 = 2;
 const E2M1_VALUES: [f32; 8] = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0];
 
-const FP8_SIGN_MASK: u8 = 0x80;
 const E4M3_MAX: f64 = 448.0;
-const E4M3_MAX_FLOOR_LOG2: i32 = 8;
+const E4M3_MAX_FLOOR_LOG2: u8 = 8;
 const E5M2_MAX: f64 = 57344.0;
-const E5M2_MAX_FLOOR_LOG2: i32 = 15;
+const E5M2_MAX_FLOOR_LOG2: u8 = 15;
 
 /// OCP MX block format variants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,45 +260,16 @@ pub enum MxError {
     NonFinite { format: MxFormat, index: usize },
 }
 
-#[derive(Clone, Copy)]
-struct Fp8EncodeSpec {
-    mantissa_bits: u32,
-    bias: i32,
-    max_finite_exp: i32,
-    min_normal_value: f64,
-    subnormal_step: f64,
-    max_finite_value: f64,
-    max_finite_code: u8,
-}
-
-const E4M3_ENCODE_SPEC: Fp8EncodeSpec = Fp8EncodeSpec {
-    mantissa_bits: 3,
-    bias: 7,
-    max_finite_exp: 8,
-    min_normal_value: 1.0 / 64.0,
-    subnormal_step: 1.0 / 512.0,
-    max_finite_value: E4M3_MAX,
-    max_finite_code: 0x7E,
-};
-
-const E5M2_ENCODE_SPEC: Fp8EncodeSpec = Fp8EncodeSpec {
-    mantissa_bits: 2,
-    bias: 15,
-    max_finite_exp: 15,
-    min_normal_value: 1.0 / 16384.0,
-    subnormal_step: 1.0 / 65536.0,
-    max_finite_value: E5M2_MAX,
-    max_finite_code: 0x7B,
-};
-
 fn encode_block_unchecked(format: MxFormat, values: &[f32], block: &mut [u8]) {
     let max_abs = values
         .iter()
         .fold(0.0f32, |acc, &value| acc.max(value.abs()));
     let scale_code = select_scale_code(format, max_abs);
     block[0] = scale_code;
-    let exponent = i32::from(scale_code) - E8M0_BIAS;
-    let inverse_scale = pow2_f64(-exponent);
+    // E8M0 encodes exact powers of two. Reflecting the biased exponent
+    // about zero gives the reciprocal without a division. A product too
+    // small for binary32 is also far below the smallest FP8 midpoint.
+    let inverse_scale = decode_e8m0(2 * E8M0_BIAS - scale_code);
     match format {
         MxFormat::MxFp4E2M1 => {
             let (pairs, _) = values.as_chunks::<2>();
@@ -311,12 +281,12 @@ fn encode_block_unchecked(format: MxFormat, values: &[f32], block: &mut [u8]) {
         }
         MxFormat::MxFp8E4M3 => {
             for (slot, &value) in block[1..].iter_mut().zip(values) {
-                *slot = encode_fp8(value, inverse_scale, E4M3_ENCODE_SPEC);
+                *slot = f32_to_fp8_e4m3(value * inverse_scale);
             }
         }
         MxFormat::MxFp8E5M2 => {
             for (slot, &value) in block[1..].iter_mut().zip(values) {
-                *slot = encode_fp8(value, inverse_scale, E5M2_ENCODE_SPEC);
+                *slot = f32_to_fp8_e5m2(value * inverse_scale);
             }
         }
     }
@@ -347,19 +317,20 @@ fn decode_block_unchecked(format: MxFormat, block: &[u8], out: &mut [f32]) {
 
 fn select_scale_code(format: MxFormat, max_abs: f32) -> u8 {
     if max_abs == 0.0 {
-        return E8M0_BIAS as u8;
+        return E8M0_BIAS;
     }
     let (max_element, max_element_floor_log2) = match format {
         MxFormat::MxFp4E2M1 => (E2M1_MAX, E2M1_MAX_FLOOR_LOG2),
         MxFormat::MxFp8E4M3 => (E4M3_MAX, E4M3_MAX_FLOOR_LOG2),
         MxFormat::MxFp8E5M2 => (E5M2_MAX, E5M2_MAX_FLOOR_LOG2),
     };
-    let mut exponent = floor_log2_f32(max_abs) - max_element_floor_log2;
-    if f64::from(max_abs) * pow2_f64(-exponent) > max_element {
-        exponent += 1;
-    }
-    let clamped = exponent.clamp(-E8M0_BIAS, E8M0_BIAS);
-    (clamped + E8M0_BIAS) as u8
+    // The f32 and E8M0 exponent biases agree. All f32 subnormals fit
+    // the minimum scale. Even the smallest element range has floor log2
+    // of two, leaving room for the final adjustment below the NaN code.
+    let biased = ((max_abs.to_bits() >> 23) & 0xff) as u8;
+    let code = biased.saturating_sub(max_element_floor_log2);
+    let limit = max_element * f64::from(decode_e8m0(code));
+    code + u8::from(f64::from(max_abs) > limit)
 }
 
 fn decode_e8m0(code: u8) -> f32 {
@@ -381,9 +352,9 @@ fn decode_e2m1(code: u8) -> f32 {
     }
 }
 
-fn encode_e2m1(value: f32, inverse_scale: f64) -> u8 {
+fn encode_e2m1(value: f32, inverse_scale: f32) -> u8 {
     let negative = value.is_sign_negative();
-    let scaled = f64::from(value.abs()) * inverse_scale;
+    let scaled = f64::from(value.abs()) * f64::from(inverse_scale);
     let magnitude_code = nearest_e2m1_code(scaled);
     if negative {
         magnitude_code | E2M1_SIGN_MASK
@@ -398,104 +369,27 @@ fn nearest_e2m1_code(magnitude: f64) -> u8 {
     }
     let mut low_code = 0u8;
     let mut low_value = E2M1_VALUES[0];
-    for (high_code, &high_value) in E2M1_VALUES.iter().enumerate().skip(1) {
+    for (high_code, &high_value) in (0u8..).zip(&E2M1_VALUES).skip(1) {
         if magnitude <= f64::from(high_value) {
             let high_value = f64::from(high_value);
             let low_distance = magnitude - f64::from(low_value);
             let high_distance = high_value - magnitude;
             if high_distance < low_distance {
-                return high_code as u8;
+                return high_code;
             }
             if low_distance < high_distance {
                 return low_code;
             }
             return if high_code % 2 == 0 {
-                high_code as u8
+                high_code
             } else {
                 low_code
             };
         }
-        low_code = high_code as u8;
+        low_code = high_code;
         low_value = high_value;
     }
     E2M1_MAX_CODE
-}
-
-fn encode_fp8(value: f32, inverse_scale: f64, spec: Fp8EncodeSpec) -> u8 {
-    let negative = value.is_sign_negative();
-    let scaled = f64::from(value.abs()) * inverse_scale;
-    let magnitude = encode_fp8_magnitude(scaled, spec);
-    if negative {
-        magnitude | FP8_SIGN_MASK
-    } else {
-        magnitude
-    }
-}
-
-fn encode_fp8_magnitude(magnitude: f64, spec: Fp8EncodeSpec) -> u8 {
-    if magnitude >= spec.max_finite_value {
-        return spec.max_finite_code;
-    }
-    if magnitude <= 0.0 {
-        return 0;
-    }
-    if magnitude < spec.min_normal_value {
-        let units = round_half_even(magnitude / spec.subnormal_step);
-        return units as u8;
-    }
-    let exponent = floor_log2_f64(magnitude);
-    let step = pow2_f64(exponent - spec.mantissa_bits as i32);
-    let units = round_half_even(magnitude / step);
-    let base = 1u64 << spec.mantissa_bits;
-    let (adjusted_exponent, significand) = if units >= base << 1 {
-        (exponent + 1, base)
-    } else {
-        (exponent, units)
-    };
-    if adjusted_exponent > spec.max_finite_exp {
-        return spec.max_finite_code;
-    }
-    let exp_field = (adjusted_exponent + spec.bias) as u32;
-    let mantissa = (significand - base) as u32;
-    ((exp_field << spec.mantissa_bits) | mantissa) as u8
-}
-
-fn floor_log2_f32(value: f32) -> i32 {
-    let bits = value.to_bits();
-    let exponent = ((bits >> 23) & 0xFF) as i32;
-    if exponent == 0 {
-        let mantissa = bits & 0x007f_ffff;
-        (31 - mantissa.leading_zeros() as i32) - 149
-    } else {
-        exponent - 127
-    }
-}
-
-fn floor_log2_f64(value: f64) -> i32 {
-    let bits = value.to_bits();
-    let exponent = ((bits >> 52) & 0x7ff) as i32;
-    if exponent == 0 {
-        let mantissa = bits & 0x000f_ffff_ffff_ffff;
-        (63 - mantissa.leading_zeros() as i32) - 1074
-    } else {
-        exponent - 1023
-    }
-}
-
-fn pow2_f64(exponent: i32) -> f64 {
-    if (-1022..=1023).contains(&exponent) {
-        f64::from_bits(((exponent + 1023) as u64) << 52)
-    } else if exponent < -1074 {
-        0.0
-    } else if exponent < -1022 {
-        f64::from_bits(1u64 << (exponent + 1074))
-    } else {
-        f64::INFINITY
-    }
-}
-
-fn round_half_even(value: f64) -> u64 {
-    value.round_ties_even() as u64
 }
 
 fn dot_decoded(values: &[f32], x: &[f32]) -> f32 {

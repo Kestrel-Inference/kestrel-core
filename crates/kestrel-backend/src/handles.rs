@@ -311,7 +311,8 @@ impl PreparedWeight {
         self.raw
     }
 
-    pub(crate) fn shape(&self) -> Option<&[u64; 2]> {
+    /// Logical matrix dimensions recorded when this weight was prepared.
+    pub fn shape(&self) -> Option<&[u64; 2]> {
         self.shape.as_ref()
     }
 

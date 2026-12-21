@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Request, State};
@@ -12,13 +11,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use kestrel_chat::chat::{ChatMessage, ROLE_ASSISTANT, ToolCall, ToolCallFunction};
-use kestrel_chat::output_decoder::{AggregatedOutput, aggregate_events};
-use kestrel_engine::{GenerateOutput, GenerateRequest, RequestMedia, ThinkingBudget};
+use kestrel_engine::ThinkingBudget;
 use kestrel_model_protocol::{
-    ChatRenderResult, ModelInfo, ModelProtocol, OutputParser, OutputParserOptions, ParserMode,
-    ProtocolError, ProtocolErrorKind, ToolCallDelta, validate_chat_media_plans,
+    ChatRenderResult, ModelInfo, ModelProtocol, OutputParserOptions, ParserMode, ProtocolError,
+    ProtocolErrorKind, ToolCallDelta, validate_chat_media_plans,
 };
-use tokio::sync::oneshot;
 
 use crate::metrics::MetricsState;
 use crate::openai::{
@@ -26,11 +23,13 @@ use crate::openai::{
     CommonRequestFields, CompletionChoice, CompletionRequest, CompletionResponse,
     FINISH_REASON_STOP, FINISH_REASON_TOOL_CALLS, HEALTH_STATUS_OK, HealthResponse,
     ModelListResponse, ModelObject, OBJECT_CHAT_COMPLETION, OBJECT_LIST, OBJECT_MODEL,
-    OBJECT_OWNED_BY, OBJECT_TEXT_COMPLETION, PromptInput, TokenizeRequest, TokenizeResponse, Usage,
-    ValidatedGeneration, build_usage, chat_completion_id, completion_id, map_finish_reason,
-    unix_timestamp, validate_prompt,
+    OBJECT_OWNED_BY, OBJECT_TEXT_COMPLETION, PromptInput, TokenizeRequest, TokenizeResponse,
+    ValidatedGeneration, chat_completion_id, completion_id, unix_timestamp,
 };
-use crate::worker::{Job, JobSender};
+use crate::worker::JobSender;
+
+mod generation;
+pub(crate) use generation::PreparedGeneration;
 
 const PROMETHEUS_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 const PROMPT_TOKENIZE_ERROR_PREFIX: &str = "failed to tokenize prompt";
@@ -54,6 +53,11 @@ const X_API_KEY: HeaderName = HeaderName::from_static("x-api-key");
 
 pub(crate) fn build_router_with_state(state: AppState) -> Router {
     let auth_state = state.clone();
+    // Account for UTF-8, JSON escaping and tool schemas while keeping a hard cap.
+    let body_bytes = state
+        .max_context
+        .saturating_mul(16)
+        .clamp(2 << 20, 32 << 20);
     Router::new()
         .route("/health", get(health))
         .route("/metrics", get(metrics))
@@ -63,6 +67,7 @@ pub(crate) fn build_router_with_state(state: AppState) -> Router {
         .route("/tokenize", post(tokenize))
         .fallback(not_found)
         .with_state(state)
+        .layer(axum::extract::DefaultBodyLimit::max(body_bytes))
         .layer(middleware::from_fn_with_state(auth_state, api_key_auth))
 }
 
@@ -215,27 +220,15 @@ async fn create_completion(
         mode: ParserMode::Completion,
         open_thinking: false,
         request: None,
-        stop_token_ids: stop_tokens.clone(),
+        stop_token_ids: stop_tokens,
         stop_strings,
     };
-    let parser = state
-        .protocol
-        .create_output_parser(&options)
-        .map_err(protocol_error)?;
+    let prepared =
+        PreparedGeneration::new(&state, prompt_ids, generation, options, None, Vec::new())?;
     if streaming {
-        return crate::sse::completion_stream(&state, prompt_ids, &generation, stop_tokens, parser)
-            .await;
+        return crate::sse::start_stream(&state, prepared);
     }
-    let generated = generate(
-        &state,
-        prompt_ids,
-        &generation,
-        stop_tokens,
-        None,
-        Vec::new(),
-        parser,
-    )
-    .await?;
+    let generated = prepared.generate(&state).await?;
     let counter = state.counter.fetch_add(1, Ordering::Relaxed);
     Ok(Json(CompletionResponse {
         id: completion_id(counter),
@@ -304,35 +297,21 @@ async fn create_chat_completion(
         mode: ParserMode::Chat,
         open_thinking: rendered.open_thinking,
         request: Some(protocol),
-        stop_token_ids: stop_tokens.clone(),
+        stop_token_ids: stop_tokens,
         stop_strings,
     };
-    let parser = state
-        .protocol
-        .create_output_parser(&options)
-        .map_err(protocol_error)?;
-    if streaming {
-        return crate::sse::chat_completion_stream(
-            &state,
-            prompt_ids,
-            &generation,
-            stop_tokens,
-            thinking_budget,
-            media,
-            parser,
-        )
-        .await;
-    }
-    let generated = generate(
+    let prepared = PreparedGeneration::new(
         &state,
         prompt_ids,
-        &generation,
-        stop_tokens,
+        generation,
+        options,
         thinking_budget,
         media,
-        parser,
-    )
-    .await?;
+    )?;
+    if streaming {
+        return crate::sse::start_stream(&state, prepared);
+    }
+    let generated = prepared.generate(&state).await?;
     let tool_calls = convert_tool_calls(&generated.aggregated.tool_calls);
     let finish_reason = if !tool_calls.is_empty() && generated.finish_reason == FINISH_REASON_STOP {
         FINISH_REASON_TOOL_CALLS
@@ -362,81 +341,6 @@ async fn create_chat_completion(
 
 async fn not_found() -> ApiError {
     ApiError::not_found()
-}
-
-struct ParsedGeneration {
-    aggregated: AggregatedOutput,
-    finish_reason: &'static str,
-    usage: Usage,
-}
-
-async fn generate(
-    state: &AppState,
-    prompt_ids: Vec<u32>,
-    generation: &ValidatedGeneration,
-    stop_tokens: Vec<u32>,
-    thinking_budget: Option<ThinkingBudget>,
-    media: Vec<RequestMedia>,
-    mut parser: Box<dyn OutputParser>,
-) -> Result<ParsedGeneration, ApiError> {
-    let prompt_tokens = validate_prompt(&prompt_ids, generation, state.max_context)?;
-    let output = run_engine(
-        state,
-        prompt_ids,
-        generation,
-        stop_tokens,
-        thinking_budget,
-        media,
-    )
-    .await?;
-    let completion_tokens = output.tokens.len();
-    let parser_output = parser.push(&output.tokens, true).map_err(protocol_error)?;
-    let aggregated = aggregate_events(&parser_output.events);
-    let finish_reason = if parser_output.stopped {
-        FINISH_REASON_STOP
-    } else {
-        map_finish_reason(output.finish_reason)
-    };
-    let usage = build_usage(prompt_tokens, completion_tokens)?;
-    Ok(ParsedGeneration {
-        aggregated,
-        finish_reason,
-        usage,
-    })
-}
-
-async fn run_engine(
-    state: &AppState,
-    prompt: Vec<u32>,
-    generation: &ValidatedGeneration,
-    stop_tokens: Vec<u32>,
-    thinking_budget: Option<ThinkingBudget>,
-    media: Vec<RequestMedia>,
-) -> Result<GenerateOutput, ApiError> {
-    let request = GenerateRequest {
-        prompt,
-        max_new_tokens: generation.max_tokens,
-        sampling: generation.sampling.clone(),
-        stop_tokens,
-        session_id: generation.session_id,
-        thinking_budget,
-        media,
-    };
-    let (reply_sender, reply_receiver) = oneshot::channel();
-    state
-        .service
-        .send(Job {
-            request,
-            token_tx: None,
-            reply: reply_sender,
-            enqueued_at: Instant::now(),
-        })
-        .map_err(|_| ApiError::internal("engine worker is unavailable"))?;
-    match reply_receiver.await {
-        Ok(Ok(output)) => Ok(output),
-        Ok(Err(message)) => Err(ApiError::bad_request(message)),
-        Err(_) => Err(ApiError::internal("engine worker stopped before replying")),
-    }
 }
 
 fn validate_generation(

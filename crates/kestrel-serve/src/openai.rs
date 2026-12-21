@@ -12,7 +12,6 @@ use uuid::Uuid;
 
 use crate::chat::ChatMessage;
 
-pub(crate) const DEFAULT_MAX_TOKENS: usize = 16;
 const DEFAULT_TEMPERATURE: f32 = 0.0;
 const DEFAULT_TOP_P: f32 = 1.0;
 const DEFAULT_TOP_K: u32 = 0;
@@ -235,7 +234,7 @@ pub(crate) struct TokenizeResponse {
 
 #[derive(Debug)]
 pub(crate) struct ValidatedGeneration {
-    pub max_tokens: usize,
+    pub max_tokens: Option<usize>,
     pub sampling: SamplingParams,
     pub stop: Vec<String>,
     pub include_usage: bool,
@@ -263,10 +262,7 @@ impl CommonRequestFields {
             .stream_options
             .as_ref()
             .is_some_and(|options| options.include_usage);
-        let max_tokens = self
-            .max_tokens
-            .or(self.max_completion_tokens)
-            .unwrap_or(DEFAULT_MAX_TOKENS);
+        let max_tokens = self.max_tokens.or(self.max_completion_tokens);
         let temperature = self.temperature.unwrap_or(DEFAULT_TEMPERATURE);
         if !temperature.is_finite() || temperature < 0.0 {
             return Err(ApiError::bad_request(
@@ -412,13 +408,16 @@ pub(crate) fn validate_prompt(
     prompt_ids: &[u32],
     generation: &ValidatedGeneration,
     max_context: usize,
-) -> Result<usize, ApiError> {
+) -> Result<(usize, usize), ApiError> {
     if prompt_ids.is_empty() {
         return Err(ApiError::bad_request("prompt must not be empty"));
     }
     let prompt_tokens = prompt_ids.len();
-    validate_context(prompt_tokens, generation.max_tokens, max_context)?;
-    Ok(prompt_tokens)
+    let max_tokens = generation
+        .max_tokens
+        .unwrap_or_else(|| max_context.saturating_sub(prompt_tokens));
+    validate_context(prompt_tokens, max_tokens, max_context)?;
+    Ok((prompt_tokens, max_tokens))
 }
 
 pub(crate) fn build_usage(

@@ -15,8 +15,16 @@ mod error;
 mod forward;
 mod options;
 mod planning;
+mod rope;
 mod weights;
 mod workspace;
+
+struct DraftLayout {
+    compute_dtype: u32,
+    active_slots: usize,
+    prefix_slots: usize,
+    max_context: usize,
+}
 
 pub use error::DraftRuntimeError;
 pub use options::{DENSE_QUANT_ENV, DraftDenseQuant, DraftLoadOptions};
@@ -85,12 +93,12 @@ impl DraftBlockProposal {
 /// Generic DFlash2 draft runtime over a backend context.
 pub struct DraftRuntime {
     config: DraftConfig,
+    softmax_scale: f32,
     compute_dtype: u32,
     elem_size: u64,
     max_context: usize,
     ring_size: usize,
     ring_slot_bytes: u64,
-    rope_max_positions: usize,
     active_slots: usize,
     prefix_slots: usize,
     load_options: DraftLoadOptions,
@@ -102,96 +110,10 @@ pub struct DraftRuntime {
 }
 
 impl DraftRuntime {
-    /// Loads a draft model using the `KESTREL_DFLASH2_DENSE_QUANT` environment
-    /// fallback for dense matrix storage.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-    )]
-    pub fn load(
-        ctx: &Context,
-        stream: &Stream,
-        config: DraftConfig,
-        reader: &WeightReader,
-        compute_dtype: u32,
-        active_slots: usize,
-        max_context: usize,
-    ) -> Result<Self, DraftRuntimeError> {
-        let options = DraftLoadOptions::from_env()?;
-        Self::load_with_options(
-            ctx,
-            stream,
-            config,
-            reader,
-            compute_dtype,
-            active_slots,
-            max_context,
-            options,
-        )
-    }
-
-    /// Loads a draft model with explicit load-time quantization options.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-    )]
-    pub fn load_with_options(
-        ctx: &Context,
-        stream: &Stream,
-        config: DraftConfig,
-        reader: &WeightReader,
-        compute_dtype: u32,
-        active_slots: usize,
-        max_context: usize,
-        options: DraftLoadOptions,
-    ) -> Result<Self, DraftRuntimeError> {
-        Self::load_with_slots(
-            ctx,
-            stream,
-            config,
-            reader,
-            compute_dtype,
-            active_slots,
-            0,
-            max_context,
-            options,
-        )
-    }
-
-    /// Loads a draft model with active request-visible slots plus additional
-    /// cached prefix slots.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-    )]
-    pub fn load_with_prefix_slots(
-        ctx: &Context,
-        stream: &Stream,
-        config: DraftConfig,
-        reader: &WeightReader,
-        compute_dtype: u32,
-        active_slots: usize,
-        prefix_slots: usize,
-        max_context: usize,
-    ) -> Result<Self, DraftRuntimeError> {
-        let options = DraftLoadOptions::from_env()?;
-        Self::load_with_prefix_slots_and_options(
-            ctx,
-            stream,
-            config,
-            reader,
-            compute_dtype,
-            active_slots,
-            prefix_slots,
-            max_context,
-            options,
-        )
-    }
-
     /// Loads a draft model with active + prefix slots and explicit options.
     #[allow(
         clippy::too_many_arguments,
-        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+        reason = "Prefix slots and draft encoding are independent inputs to the public loader"
     )]
     pub fn load_with_prefix_slots_and_options(
         ctx: &Context,
@@ -209,30 +131,34 @@ impl DraftRuntime {
             stream,
             config,
             reader,
-            compute_dtype,
-            active_slots,
-            prefix_slots,
-            max_context,
+            DraftLayout {
+                compute_dtype,
+                active_slots,
+                prefix_slots,
+                max_context,
+            },
             options,
         )
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-    )]
     fn load_with_slots(
         ctx: &Context,
         stream: &Stream,
         config: DraftConfig,
         reader: &WeightReader,
-        compute_dtype: u32,
-        active_slots: usize,
-        prefix_slots: usize,
-        max_context: usize,
+        layout: DraftLayout,
         options: DraftLoadOptions,
     ) -> Result<Self, DraftRuntimeError> {
+        let DraftLayout {
+            compute_dtype,
+            active_slots,
+            prefix_slots,
+            max_context,
+        } = layout;
+
         config.validate()?;
+        let softmax_scale = kestrel_weights::checked_f32(1.0 / (config.head_dim as f64).sqrt())
+            .ok_or_else(|| DraftRuntimeError::Config("invalid attention scale".into()))?;
         if config.conv_kernel_size != 2 {
             return Err(DraftRuntimeError::Unsupported(format!(
                 "dflash2 conv_kernel_size {} is not supported; expected 2",
@@ -283,12 +209,12 @@ impl DraftRuntime {
             .map_err(|error| DraftRuntimeError::Backend(error.to_string()))?;
         Ok(Self {
             config,
+            softmax_scale,
             compute_dtype,
             elem_size,
             max_context,
             ring_size,
             ring_slot_bytes,
-            rope_max_positions,
             active_slots,
             prefix_slots,
             load_options: options,

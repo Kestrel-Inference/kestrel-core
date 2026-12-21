@@ -7,6 +7,8 @@ use kestrel_dflash2::{
 
 fn tiny_config() -> DraftConfig {
     DraftConfig {
+        is_causal: true,
+        nvfp4: false,
         hidden_size: 16,
         vocab_size: 8,
         num_hidden_layers: 1,
@@ -288,4 +290,25 @@ fn tiny_empty_context_and_validation_errors() {
         DraftModel::new(config, weights),
         Err(DraftError::Shape(_))
     ));
+}
+
+#[test]
+fn block_attention_sees_later_mask_rows_but_keeps_the_left_window() {
+    let mut config = tiny_config();
+    config.is_causal = false;
+    config.sliding_window = 2;
+    let h = config.hidden_size;
+    let model = DraftModel::new(config.clone(), tiny_weights(&config)).unwrap();
+    let (_, trace) = model
+        .forward_traced(&DraftBlockInput {
+            context: DraftContextInput::Projected(&values(2 * h, 1)),
+            context_positions: &[0, 1],
+            block_embeddings: &values(2 * h, 2),
+            block_positions: &[2, 3],
+        })
+        .unwrap();
+    let p = trace.layer0_attention.unwrap().weights;
+    assert_eq!(p[0], 0.0);
+    assert!(p[1] > 0.0 && p[3] > 0.0);
+    assert_eq!(p[config.num_attention_heads * 4 + 1], 0.0);
 }

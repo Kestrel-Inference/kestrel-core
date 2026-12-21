@@ -587,3 +587,35 @@ fn mx_helpers_reject_unaligned_and_mismatched_lengths() {
         );
     }
 }
+
+#[test]
+fn mx_fp8_power_of_two_scaling_preserves_midpoint_rounding_and_sign() {
+    for (format, max, half_step) in [
+        (MxFormat::MxFp8E4M3, 448.0, 0.0625),
+        (MxFormat::MxFp8E5M2, 57344.0, 0.125),
+    ] {
+        for exponent in [-127, -64, 0, 32, 110] {
+            let scale = 2.0_f32.powi(exponent);
+            let mut values = [0.0; 32];
+            values[0] = max * scale;
+            values[1] = -0.0;
+            values[2] = (1.0 + half_step) * scale;
+            values[3] = -(1.0 + 3.0 * half_step) * scale;
+            values[4] = values[2].next_up();
+            let encoded = format.encode(&values).expect("encode");
+            assert_eq!(i32::from(encoded[0]), 127 + exponent);
+            let decoded = format.decode(&encoded).expect("decode");
+            assert_bits_equal(
+                &decoded[..5],
+                &[
+                    values[0],
+                    -0.0,
+                    scale,
+                    -(1.0 + 4.0 * half_step) * scale,
+                    (1.0 + 2.0 * half_step) * scale,
+                ],
+                "scaled FP8 ties",
+            );
+        }
+    }
+}

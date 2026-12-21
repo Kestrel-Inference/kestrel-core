@@ -17,6 +17,12 @@ use crate::harness::{
     expect_client_invalid_argument, expect_unsupported_status, open_session, sync, upload_f32,
 };
 
+struct AddBuffers<'a> {
+    a: &'a Buffer,
+    b: &'a Buffer,
+    out: &'a Buffer,
+}
+
 const VALUES: [f32; 4] = [0.5, -1.0, 1.5, -0.25];
 const OTHER: [f32; 4] = [-0.5, 1.0, 0.25, 0.75];
 
@@ -42,8 +48,28 @@ pub(crate) fn quant_metadata(plugin: &Plugin, dtypes: &[u32]) -> Result<String, 
     let weight_bytes = encode_f32(&VALUES, dtype)?;
 
     verify_invalid_quant_struct_size(&a, &weight_bytes, dtype)?;
-    verify_quant_none_passthrough(&context, &stream, &a, &b, &out, &weight_bytes, dtype)?;
-    verify_unsupported_quant_kinds(&context, &stream, &a, &b, &out, &weight_bytes, dtype)?;
+    verify_quant_none_passthrough(
+        &context,
+        &stream,
+        AddBuffers {
+            a: &a,
+            b: &b,
+            out: &out,
+        },
+        &weight_bytes,
+        dtype,
+    )?;
+    verify_unsupported_quant_kinds(
+        &context,
+        &stream,
+        AddBuffers {
+            a: &a,
+            b: &b,
+            out: &out,
+        },
+        &weight_bytes,
+        dtype,
+    )?;
     verify_unsupported_weight_sources(&context, &weight_bytes, dtype)?;
     Ok(format!(
         "quant struct_size rejected; quant NONE passthrough OK; 4 quant kinds + weight quant/scales/zero_points -> UNSUPPORTED ({})",
@@ -77,12 +103,12 @@ fn verify_invalid_quant_struct_size(
 fn verify_quant_none_passthrough(
     context: &Context,
     stream: &Stream,
-    a: &Buffer,
-    b: &Buffer,
-    out: &Buffer,
+    buffers: AddBuffers<'_>,
     weight_bytes: &[u8],
     dtype: u32,
 ) -> Result<(), String> {
+    let AddBuffers { a, b, out } = buffers;
+
     let plain = quant_schema_plain(dtype);
     {
         let a_view = TensorView::dense(a, dtype, &[2, 2])
@@ -122,12 +148,12 @@ fn verify_quant_none_passthrough(
 fn run_add_quant(
     context: &Context,
     stream: &Stream,
-    a: &Buffer,
-    b: &Buffer,
-    out: &Buffer,
+    buffers: AddBuffers<'_>,
     dtype: u32,
     schema: KestrelQuantSchema,
 ) -> Result<(), BackendError> {
+    let AddBuffers { a, b, out } = buffers;
+
     let a_view = TensorView::dense(a, dtype, &[2, 2])?.with_quant(schema)?;
     let b_view = TensorView::dense(b, dtype, &[2, 2])?;
     let out_view = TensorView::dense(out, dtype, &[2, 2])?;
@@ -144,12 +170,12 @@ fn run_add_quant(
 fn verify_unsupported_quant_kinds(
     context: &Context,
     stream: &Stream,
-    a: &Buffer,
-    b: &Buffer,
-    out: &Buffer,
+    buffers: AddBuffers<'_>,
     weight_bytes: &[u8],
     dtype: u32,
 ) -> Result<(), String> {
+    let AddBuffers { a, b, out } = buffers;
+
     for kind in [
         KESTREL_QUANT_PER_TENSOR,
         KESTREL_QUANT_PER_CHANNEL,
@@ -158,7 +184,7 @@ fn verify_unsupported_quant_kinds(
     ] {
         let schema = quant_schema(kind, dtype);
         expect_unsupported_status(&format!("tensor view quant kind {kind}"), || {
-            run_add_quant(context, stream, a, b, out, dtype, schema)
+            run_add_quant(context, stream, AddBuffers { a, b, out }, dtype, schema)
         })?;
         expect_unsupported_status(&format!("weight view quant kind {kind}"), || {
             let view = WeightView::host(dtype, &[2, 2], weight_bytes)?.with_quant(schema)?;

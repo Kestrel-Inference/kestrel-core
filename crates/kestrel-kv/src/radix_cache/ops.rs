@@ -146,39 +146,7 @@ impl RadixCache {
                     break;
                 }
 
-                if cur != ROOT_ID {
-                    let remove_entry = self.node(cur).and_then(|cur_node| {
-                        (cur_node.lock_ref == 0 && cur_node.children.is_empty())
-                            .then_some((self.leaf_evict_rank(cur_node), cur_node.last_access_tick))
-                    });
-                    if let Some((old_rank, old_tick)) = remove_entry {
-                        self.evictable_leaves.remove(&(old_rank, old_tick, cur));
-                    }
-                }
-                let leaf_id = self.alloc_node(RadixNode {
-                    keys: new_keys[pos..].to_vec(),
-                    blocks: new_blocks[pos..].to_vec(),
-                    parent: Some(cur),
-                    children: HashMap::new(),
-                    lock_ref: 0,
-                    last_access_tick: tick,
-                    hit_count: 1,
-                    state_count: 0,
-                });
-                if let Some(cur_node) = self.node_mut(cur) {
-                    cur_node.children.insert(new_keys[pos], leaf_id);
-                }
-                for &k in &new_keys[pos..] {
-                    self.hash_to_node.insert(k, leaf_id);
-                }
-                self.total_blocks += added;
-                self.evictable_blocks += added;
-                let leaf_rank = if self.requires_state_component {
-                    EVICT_RANK_ORPHAN
-                } else {
-                    EVICT_RANK_LIVE
-                };
-                self.evictable_leaves.insert((leaf_rank, tick, leaf_id));
+                let leaf_id = self.insert_leaf(cur, &new_keys[pos..], &new_blocks[pos..], tick);
                 adopted[pos..n].fill(true);
                 cur = leaf_id;
                 break;
@@ -200,17 +168,51 @@ impl RadixCache {
         )
     }
 
+    fn insert_leaf(&mut self, cur: NodeId, keys: &[u64], blocks: &[i32], tick: u64) -> NodeId {
+        let added = keys.len();
+        if cur != ROOT_ID {
+            let remove_entry = self.node(cur).and_then(|cur_node| {
+                (cur_node.lock_ref == 0 && cur_node.children.is_empty())
+                    .then_some((self.leaf_evict_rank(cur_node), cur_node.last_access_tick))
+            });
+            if let Some((old_rank, old_tick)) = remove_entry {
+                self.evictable_leaves.remove(&(old_rank, old_tick, cur));
+            }
+        }
+        let leaf_id = self.alloc_node(RadixNode {
+            keys: keys.to_vec(),
+            blocks: blocks.to_vec(),
+            parent: Some(cur),
+            children: HashMap::new(),
+            lock_ref: 0,
+            last_access_tick: tick,
+            hit_count: 1,
+            state_count: 0,
+        });
+        if let Some(cur_node) = self.node_mut(cur) {
+            cur_node.children.insert(keys[0], leaf_id);
+        }
+        for &k in keys {
+            self.hash_to_node.insert(k, leaf_id);
+        }
+        self.total_blocks += added;
+        self.evictable_blocks += added;
+        let leaf_rank = if self.requires_state_component {
+            EVICT_RANK_ORPHAN
+        } else {
+            EVICT_RANK_LIVE
+        };
+        self.evictable_leaves.insert((leaf_rank, tick, leaf_id));
+        leaf_id
+    }
+
     pub fn inc_lock_ref(&mut self, leaf_id: NodeId) {
         let requires = self.requires_state_component;
         let mut cur = leaf_id;
         while cur != ROOT_ID {
             let Some((was_zero, old_rank, old_tick, was_leaf, n_blocks, parent)) =
                 self.node_mut(cur).map(|node| {
-                    let rank = if requires && node.state_count == 0 {
-                        EVICT_RANK_ORPHAN
-                    } else {
-                        EVICT_RANK_LIVE
-                    };
+                    let rank = Self::state_rank(requires, node.state_count);
                     let out = (
                         node.lock_ref == 0,
                         rank,
@@ -245,11 +247,7 @@ impl RadixCache {
                     debug_assert!(node.lock_ref > 0, "dec_lock_ref underflow on node {cur}");
                     node.lock_ref = node.lock_ref.saturating_sub(1);
                     node.last_access_tick = tick;
-                    let rank = if requires && node.state_count == 0 {
-                        EVICT_RANK_ORPHAN
-                    } else {
-                        EVICT_RANK_LIVE
-                    };
+                    let rank = Self::state_rank(requires, node.state_count);
                     (
                         node.lock_ref == 0,
                         rank,
@@ -316,11 +314,7 @@ impl RadixCache {
                     let promote_parent = self.node_mut(parent_id).and_then(|p| {
                         p.children.remove(&first_key);
                         if parent_id != ROOT_ID && p.lock_ref == 0 && p.children.is_empty() {
-                            let prank = if requires && p.state_count == 0 {
-                                EVICT_RANK_ORPHAN
-                            } else {
-                                EVICT_RANK_LIVE
-                            };
+                            let prank = Self::state_rank(requires, p.state_count);
                             Some((prank, p.last_access_tick))
                         } else {
                             None
@@ -343,11 +337,7 @@ impl RadixCache {
                             block_ids.push(bid);
                         }
                     }
-                    new_rank = if requires && node.state_count == 0 {
-                        EVICT_RANK_ORPHAN
-                    } else {
-                        EVICT_RANK_LIVE
-                    };
+                    new_rank = Self::state_rank(requires, node.state_count);
                 }
                 self.total_blocks -= remaining;
                 self.evictable_blocks -= remaining;
@@ -386,11 +376,7 @@ impl RadixCache {
             debug_assert!(split_at > 0 && split_at < node.keys.len());
             let parent_id = node.parent?;
             let was_evictable_leaf = node.lock_ref == 0 && node.children.is_empty();
-            let old_rank = if requires && node.state_count == 0 {
-                EVICT_RANK_ORPHAN
-            } else {
-                EVICT_RANK_LIVE
-            };
+            let old_rank = Self::state_rank(requires, node.state_count);
             let orig_state_count = node.state_count;
             let s_keys = node.keys.split_off(split_at);
             let p_keys = std::mem::replace(&mut node.keys, s_keys);
@@ -417,7 +403,7 @@ impl RadixCache {
             p_keys
                 .iter()
                 .filter(|k| self.state_anchors.contains(k))
-                .count() as u32
+                .fold(0u32, |count, _| count.saturating_add(1))
         } else {
             0
         };
@@ -440,11 +426,7 @@ impl RadixCache {
             n.state_count = s_state_count;
         }
         if was_evictable_leaf {
-            let new_rank = if requires && s_state_count == 0 {
-                EVICT_RANK_ORPHAN
-            } else {
-                EVICT_RANK_LIVE
-            };
+            let new_rank = Self::state_rank(requires, s_state_count);
             if new_rank != old_rank {
                 self.evictable_leaves
                     .remove(&(old_rank, last_access_tick, node_id));
@@ -481,11 +463,7 @@ impl RadixCache {
         let requires = self.requires_state_component;
         if let Some(node) = self.nodes.get_mut(nid).and_then(Option::as_mut) {
             let eligible = node.lock_ref == 0 && node.children.is_empty();
-            let rank = if requires && node.state_count == 0 {
-                EVICT_RANK_ORPHAN
-            } else {
-                EVICT_RANK_LIVE
-            };
+            let rank = Self::state_rank(requires, node.state_count);
             if eligible {
                 self.evictable_leaves
                     .remove(&(rank, node.last_access_tick, nid));

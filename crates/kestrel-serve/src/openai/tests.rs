@@ -8,11 +8,10 @@ use serde_json::json;
 use super::{
     ApiError, ChatCompletionChoice, ChatCompletionRequest, ChatCompletionResponse,
     CommonRequestFields, CompletionChoice, CompletionRequest, CompletionResponse,
-    DEFAULT_MAX_TOKENS, FINISH_REASON_LENGTH, FINISH_REASON_STOP, HealthResponse,
-    ModelListResponse, ModelObject, OBJECT_CHAT_COMPLETION, OBJECT_LIST, OBJECT_MODEL,
-    OBJECT_OWNED_BY, OBJECT_TEXT_COMPLETION, PromptInput, StopInput, StreamOptions, Usage,
-    build_usage, chat_completion_id, completion_id, fnv1a_64, map_finish_reason,
-    nonzero_session_hash, resolve_session_id, validate_context,
+    FINISH_REASON_LENGTH, FINISH_REASON_STOP, HealthResponse, ModelListResponse, ModelObject,
+    OBJECT_CHAT_COMPLETION, OBJECT_LIST, OBJECT_MODEL, OBJECT_OWNED_BY, OBJECT_TEXT_COMPLETION,
+    PromptInput, StopInput, StreamOptions, Usage, build_usage, chat_completion_id, completion_id,
+    fnv1a_64, map_finish_reason, nonzero_session_hash, resolve_session_id, validate_context,
 };
 use crate::chat::ChatMessage;
 use crate::openai::SessionKey;
@@ -306,7 +305,7 @@ fn max_completion_tokens_aliases_max_tokens_and_rejects_both() {
         .common
         .validate("test-model")
         .expect("validate completion alias");
-    assert_eq!(validated.max_tokens, 7);
+    assert_eq!(validated.max_tokens, Some(7));
 
     let chat: ChatCompletionRequest = serde_json::from_value(json!({
         "messages": [{"role": "user", "content": "hello"}],
@@ -318,7 +317,7 @@ fn max_completion_tokens_aliases_max_tokens_and_rejects_both() {
         .common
         .validate("test-model")
         .expect("validate chat alias");
-    assert_eq!(validated.max_tokens, 5);
+    assert_eq!(validated.max_tokens, Some(5));
 
     let conflict = CommonRequestFields {
         max_tokens: Some(2),
@@ -418,7 +417,7 @@ fn common_validation_applies_defaults_and_rejects_invalid_values() {
     let defaults = CommonRequestFields::default()
         .validate("test-model")
         .expect("default validation");
-    assert_eq!(defaults.max_tokens, DEFAULT_MAX_TOKENS);
+    assert_eq!(defaults.max_tokens, None);
     assert!(!defaults.include_usage);
     assert_eq!(defaults.sampling.temperature, 0.0);
     assert_eq!(defaults.sampling.top_p, 1.0);
@@ -459,7 +458,7 @@ fn common_validation_applies_defaults_and_rejects_invalid_values() {
     }
     .validate("test-model")
     .expect("zero max tokens allowed");
-    assert_eq!(zero_tokens.max_tokens, 0);
+    assert_eq!(zero_tokens.max_tokens, Some(0));
 
     let wrong_model = CommonRequestFields {
         model: Some("other".to_string()),
@@ -475,7 +474,7 @@ fn common_validation_applies_defaults_and_rejects_invalid_values() {
     }
     .validate("test-model")
     .expect("streaming flag is valid");
-    assert_eq!(streaming.max_tokens, DEFAULT_MAX_TOKENS);
+    assert_eq!(streaming.max_tokens, None);
 
     for temperature in [-0.1, f32::NAN, f32::INFINITY] {
         let error = CommonRequestFields {

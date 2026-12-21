@@ -378,3 +378,27 @@ fn sync_evictions_recycles_state_slot_after_kv_eviction_without_double_unit_recl
     assert_eq!(pool.free_blocks(), 4);
     assert_eq!(pool.free_blocks(), scan_free(&pool));
 }
+
+#[test]
+fn physical_slot_ids_never_wrap_at_the_signed_boundary() {
+    let mut last = HybridPrefixCache::new_state_slots(i32::MAX, 1);
+    assert_eq!(last.alloc_checkpoint_slot(), Some(i32::MAX));
+    assert_eq!(last.alloc_checkpoint_slot(), None);
+    for start in [-1, i32::MAX] {
+        let mut invalid = HybridPrefixCache::new_state_slots(start, 2);
+        assert_eq!(invalid.state_slot_capacity(), 0);
+        assert_eq!(invalid.alloc_checkpoint_slot(), None);
+    }
+}
+
+#[test]
+fn impossible_id_counts_are_rejected_before_reserving_memory() {
+    let count = i32::MAX as usize + 2;
+    let mut kv = PagedKvPool::new(count, 1, false);
+    assert_eq!(kv.free_blocks(), 0);
+    assert!(kv.register_sequence(0, &[1], false).is_err());
+    assert!(kv.register_sequence_with_l2(0, &[1], 0).is_err());
+    let mut slots = crate::HybridStatePool::new(count);
+    assert_eq!(slots.free_count(), 0);
+    assert!(slots.alloc_slot(0).is_err());
+}

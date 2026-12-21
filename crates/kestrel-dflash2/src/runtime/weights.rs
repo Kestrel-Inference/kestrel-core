@@ -4,10 +4,11 @@
 //!
 //! Tensor names and shapes follow the upstream draft checkpoint
 //! (`fc.weight`, `hidden_norm.weight`, `norm.weight`,
-//! `candidate_selector.*`, and `layers.N.*`). Rank-2 matrices follow the
-//! load-time [`DraftDenseQuant`] policy; norms, conv base kernels, and selector
-//! codebooks remain dense.
+//! `candidate_selector.*`, and `layers.N.*`). NVFP4 projections retain their
+//! checkpoint encoding. The load policy covers dense projections and the
+//! packed assistant’s selector tables. Norms and base kernels remain dense.
 
+mod packed;
 use kestrel_backend::{BackendError, Buffer, Context, PreparedWeight, Stream, WeightView};
 use kestrel_backend_abi::KESTREL_ERR_UNSUPPORTED;
 use kestrel_weights::{
@@ -66,6 +67,7 @@ fn weight_error(error: kestrel_weights::WeightError) -> DraftRuntimeError {
 }
 
 struct WeightLoader<'a> {
+    nvfp4: bool,
     ctx: &'a Context,
     reader: &'a WeightReader,
     compute_dtype: u32,
@@ -183,6 +185,9 @@ impl WeightLoader<'_> {
         mode: DraftDenseQuant,
     ) -> Result<PreparedWeight, DraftRuntimeError> {
         let shape_u64: Vec<u64> = shape.iter().map(|&dim| dim as u64).collect();
+        if self.nvfp4 && (name.contains(".self_attn.") || name.contains(".mlp.")) {
+            return self.packed_projection(name, &shape_u64);
+        }
         self.require_shape(name, &shape_u64)?;
         match mode {
             DraftDenseQuant::Native => {
@@ -237,6 +242,9 @@ impl WeightLoader<'_> {
                 shape_u64[0],
                 names.len()
             )));
+        }
+        if self.nvfp4 {
+            return self.packed_rows(label, names, shape[0] / names.len(), shape[1]);
         }
         for &name in names {
             self.require_shape(name, &[rows_per, shape_u64[1]])?;
@@ -330,6 +338,7 @@ pub(super) fn load(
 ) -> Result<DraftWeights, DraftRuntimeError> {
     let elem_size = compute_elem_size(compute_dtype)?;
     let loader = WeightLoader {
+        nvfp4: config.nvfp4,
         ctx,
         reader,
         compute_dtype,
@@ -340,43 +349,40 @@ pub(super) fn load(
     let taps = config.num_taps();
     let vocab = config.vocab_size;
     let rank = config.selector_rank;
-    let q_dim = config.q_dim();
-    let kv_dim = config.kv_dim();
-    let intermediate = config.intermediate_size;
-    let head_dim = config.head_dim;
-    let kernel = config.conv_kernel_size;
-    let conv_width = 2 * kernel * config.num_conv_groups();
-    let kernel_shape = [2, kernel, hidden];
-
-    let fc_name = "fc.weight";
-    let fc_shape_u64 = [hidden as u64, (taps * hidden) as u64];
-    loader.require_shape(fc_name, &fc_shape_u64)?;
-    let fc_values = reader.read_f32(fc_name).map_err(weight_error)?;
-    let expected = hidden * taps * hidden;
-    if fc_values.len() != expected {
-        return Err(DraftRuntimeError::Weights(format!(
-            "tensor '{fc_name}' decoded {} values, expected {expected}",
-            fc_values.len()
-        )));
-    }
-    let mut fc_taps = Vec::with_capacity(taps);
-    for tap in 0..taps {
-        let mut slice = Vec::new();
-        slice.try_reserve_exact(hidden * hidden).map_err(|_| {
-            DraftRuntimeError::Backend("failed to allocate fc tap slice".to_string())
-        })?;
-        for row in 0..hidden {
-            let start = row * taps * hidden + tap * hidden;
-            slice.extend_from_slice(&fc_values[start..start + hidden]);
+    let fc_taps = if config.nvfp4 {
+        loader.packed_taps(hidden, taps)?
+    } else {
+        let fc_name = "fc.weight";
+        let fc_shape_u64 = [hidden as u64, (taps * hidden) as u64];
+        loader.require_shape(fc_name, &fc_shape_u64)?;
+        let fc_values = reader.read_f32(fc_name).map_err(weight_error)?;
+        let expected = hidden * taps * hidden;
+        if fc_values.len() != expected {
+            return Err(DraftRuntimeError::Weights(format!(
+                "tensor '{fc_name}' decoded {} values, expected {expected}",
+                fc_values.len()
+            )));
         }
-        fc_taps.push(loader.prepare_f32_values(
-            &format!("fc.weight[tap={tap}]"),
-            &[hidden as u64, hidden as u64],
-            &slice,
-            mode,
-        )?);
-    }
+        let mut fc_taps = Vec::with_capacity(taps);
+        for tap in 0..taps {
+            let mut slice = Vec::new();
+            slice.try_reserve_exact(hidden * hidden).map_err(|_| {
+                DraftRuntimeError::Backend("failed to allocate fc tap slice".to_string())
+            })?;
+            for row in 0..hidden {
+                let start = row * taps * hidden + tap * hidden;
+                slice.extend_from_slice(&fc_values[start..start + hidden]);
+            }
+            fc_taps.push(loader.prepare_f32_values(
+                &format!("fc.weight[tap={tap}]"),
+                &[hidden as u64, hidden as u64],
+                &slice,
+                mode,
+            )?);
+        }
 
+        fc_taps
+    };
     let hidden_norm = loader.load_vector(ctx, stream, "hidden_norm.weight", &[hidden])?;
     let norm = loader.load_vector(ctx, stream, "norm.weight", &[hidden])?;
     let selector_hidden_projection = loader.load_matrix(
@@ -384,115 +390,23 @@ pub(super) fn load(
         &[rank, hidden],
         mode,
     )?;
-    // Codebooks feed the DFlash2 selector op and stay dense regardless of the
-    // gemm quantization policy.
+    // Explicit compact storage also covers the large selector dictionaries
+    // of packed models. Native and legacy checkpoints retain dense tables.
+    let codebook_mode = options.codebook_mode(config.nvfp4);
     let predecessor_codebook = loader.load_matrix(
         "candidate_selector.predecessor_codebook",
         &[vocab, rank],
-        DraftDenseQuant::Native,
+        codebook_mode,
     )?;
     let successor_codebook = loader.load_matrix(
         "candidate_selector.successor_codebook",
         &[vocab, rank],
-        DraftDenseQuant::Native,
+        codebook_mode,
     )?;
 
     let mut layers = Vec::with_capacity(config.num_hidden_layers);
     for layer_index in 0..config.num_hidden_layers {
-        let prefix = format!("layers.{layer_index}");
-        let input_layernorm = loader.load_vector(
-            ctx,
-            stream,
-            &format!("{prefix}.input_layernorm.weight"),
-            &[hidden],
-        )?;
-        let post_attention_layernorm = loader.load_vector(
-            ctx,
-            stream,
-            &format!("{prefix}.post_attention_layernorm.weight"),
-            &[hidden],
-        )?;
-        let attention = AttentionWeights {
-            q_proj: loader.load_matrix(
-                &format!("{prefix}.self_attn.q_proj.weight"),
-                &[q_dim, hidden],
-                mode,
-            )?,
-            k_proj: loader.load_matrix(
-                &format!("{prefix}.self_attn.k_proj.weight"),
-                &[kv_dim, hidden],
-                mode,
-            )?,
-            v_proj: loader.load_matrix(
-                &format!("{prefix}.self_attn.v_proj.weight"),
-                &[kv_dim, hidden],
-                mode,
-            )?,
-            o_proj: loader.load_matrix(
-                &format!("{prefix}.self_attn.o_proj.weight"),
-                &[hidden, q_dim],
-                mode,
-            )?,
-            q_norm: loader.load_vector(
-                ctx,
-                stream,
-                &format!("{prefix}.self_attn.q_norm.weight"),
-                &[head_dim],
-            )?,
-            k_norm: loader.load_vector(
-                ctx,
-                stream,
-                &format!("{prefix}.self_attn.k_norm.weight"),
-                &[head_dim],
-            )?,
-        };
-        let attention_conv = ConvWeights {
-            kernel_projection: loader.load_matrix(
-                &format!("{prefix}.attention_conv.kernel_projection.weight"),
-                &[conv_width, hidden],
-                mode,
-            )?,
-            base_kernel: loader.load_vector(
-                ctx,
-                stream,
-                &format!("{prefix}.attention_conv.base_kernel"),
-                &kernel_shape,
-            )?,
-        };
-        let gate_name = format!("{prefix}.mlp.gate_proj.weight");
-        let up_name = format!("{prefix}.mlp.up_proj.weight");
-        let gate_up = loader.load_concat_rows(
-            &format!("{prefix}.mlp.gate_up"),
-            &[&gate_name, &up_name],
-            &[2 * intermediate, hidden],
-            mode,
-        )?;
-        let down_proj = loader.load_matrix(
-            &format!("{prefix}.mlp.down_proj.weight"),
-            &[hidden, intermediate],
-            mode,
-        )?;
-        let mlp_conv = ConvWeights {
-            kernel_projection: loader.load_matrix(
-                &format!("{prefix}.mlp_conv.kernel_projection.weight"),
-                &[conv_width, hidden],
-                mode,
-            )?,
-            base_kernel: loader.load_vector(
-                ctx,
-                stream,
-                &format!("{prefix}.mlp_conv.base_kernel"),
-                &kernel_shape,
-            )?,
-        };
-        layers.push(LayerWeights {
-            input_layernorm,
-            post_attention_layernorm,
-            attention,
-            attention_conv,
-            mlp: MlpWeights { gate_up, down_proj },
-            mlp_conv,
-        });
+        layers.push(load_layer(&loader, stream, config, mode, layer_index)?);
     }
     Ok(DraftWeights {
         fc_taps,
@@ -502,5 +416,117 @@ pub(super) fn load(
         predecessor_codebook,
         successor_codebook,
         layers,
+    })
+}
+
+fn load_layer(
+    loader: &WeightLoader<'_>,
+    stream: &Stream,
+    config: &DraftConfig,
+    mode: DraftDenseQuant,
+    layer_index: usize,
+) -> Result<LayerWeights, DraftRuntimeError> {
+    let ctx = loader.ctx;
+    let hidden = config.hidden_size;
+    let q_dim = config.q_dim();
+    let kv_dim = config.kv_dim();
+    let intermediate = config.intermediate_size;
+    let head_dim = config.head_dim;
+    let kernel = config.conv_kernel_size;
+    let conv_width = 2 * kernel * config.num_conv_groups();
+    let kernel_shape = [2, kernel, hidden];
+    let prefix = format!("layers.{layer_index}");
+    let input_layernorm = loader.load_vector(
+        ctx,
+        stream,
+        &format!("{prefix}.input_layernorm.weight"),
+        &[hidden],
+    )?;
+    let post_attention_layernorm = loader.load_vector(
+        ctx,
+        stream,
+        &format!("{prefix}.post_attention_layernorm.weight"),
+        &[hidden],
+    )?;
+    let attention = AttentionWeights {
+        q_proj: loader.load_matrix(
+            &format!("{prefix}.self_attn.q_proj.weight"),
+            &[q_dim, hidden],
+            mode,
+        )?,
+        k_proj: loader.load_matrix(
+            &format!("{prefix}.self_attn.k_proj.weight"),
+            &[kv_dim, hidden],
+            mode,
+        )?,
+        v_proj: loader.load_matrix(
+            &format!("{prefix}.self_attn.v_proj.weight"),
+            &[kv_dim, hidden],
+            mode,
+        )?,
+        o_proj: loader.load_matrix(
+            &format!("{prefix}.self_attn.o_proj.weight"),
+            &[hidden, q_dim],
+            mode,
+        )?,
+        q_norm: loader.load_vector(
+            ctx,
+            stream,
+            &format!("{prefix}.self_attn.q_norm.weight"),
+            &[head_dim],
+        )?,
+        k_norm: loader.load_vector(
+            ctx,
+            stream,
+            &format!("{prefix}.self_attn.k_norm.weight"),
+            &[head_dim],
+        )?,
+    };
+    let attention_conv = ConvWeights {
+        kernel_projection: loader.load_matrix(
+            &format!("{prefix}.attention_conv.kernel_projection.weight"),
+            &[conv_width, hidden],
+            mode,
+        )?,
+        base_kernel: loader.load_vector(
+            ctx,
+            stream,
+            &format!("{prefix}.attention_conv.base_kernel"),
+            &kernel_shape,
+        )?,
+    };
+    let gate_name = format!("{prefix}.mlp.gate_proj.weight");
+    let up_name = format!("{prefix}.mlp.up_proj.weight");
+    let gate_up = loader.load_concat_rows(
+        &format!("{prefix}.mlp.gate_up"),
+        &[&gate_name, &up_name],
+        &[2 * intermediate, hidden],
+        mode,
+    )?;
+    let down_proj = loader.load_matrix(
+        &format!("{prefix}.mlp.down_proj.weight"),
+        &[hidden, intermediate],
+        mode,
+    )?;
+    let mlp_conv = ConvWeights {
+        kernel_projection: loader.load_matrix(
+            &format!("{prefix}.mlp_conv.kernel_projection.weight"),
+            &[conv_width, hidden],
+            mode,
+        )?,
+        base_kernel: loader.load_vector(
+            ctx,
+            stream,
+            &format!("{prefix}.mlp_conv.base_kernel"),
+            &kernel_shape,
+        )?,
+    };
+    Ok(LayerWeights {
+        input_layernorm,
+        post_attention_layernorm,
+        attention,
+        attention_conv,
+        mlp: MlpWeights { gate_up, down_proj },
+        mlp_conv,
     })
 }

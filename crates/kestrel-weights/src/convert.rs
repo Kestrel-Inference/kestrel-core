@@ -15,7 +15,7 @@ const CONTEXT_DECODE: &str = "decode_to_f32";
 const CONTEXT_CONVERT: &str = "convert_tensor_bytes";
 
 const F32_SIGNIFICAND_BITS: u32 = 23;
-const F32_EXP_BIAS: i32 = 127;
+const F32_EXP_BIAS: u16 = 127;
 const F32_EXP_MASK: u32 = 0xff;
 const F32_FRAC_MASK: u32 = 0x007f_ffff;
 const F32_ABS_MASK: u32 = 0x7fff_ffff;
@@ -27,12 +27,10 @@ const F16_FRAC_MASK: u32 = 0x03ff;
 const F16_EXP_MASK: u32 = 0x1f;
 const F16_SIGN_MASK: u32 = 0x8000;
 const F16_IMPLICIT_BIT: u32 = 1 << F16_FRAC_BITS;
-const F16_EXP_BIAS: i32 = 15;
+const F16_EXP_BIAS: u16 = 15;
 const F16_MAX_EXP: i32 = 15;
 const F16_MIN_NORMAL_EXP: i32 = -14;
 const F16_DISCARDED_BITS: u32 = F32_SIGNIFICAND_BITS - F16_FRAC_BITS;
-const F16_ROUND_BIT: u32 = 1 << (F16_DISCARDED_BITS - 1);
-const F16_ROUND_MASK: u32 = (1 << F16_DISCARDED_BITS) - 1;
 const F16_INF_BITS: u16 = 0x7c00;
 const F16_QUIET_NAN_BITS: u16 = 0x7e00;
 
@@ -221,13 +219,20 @@ pub fn convert_tensor_bytes(
     encode_f32_values(&values, dst_dtype)
 }
 
+/// Rounds a checkpoint scalar to the kernel dtype. A nonzero scale or
+/// multiplier cannot become an explicit zero during conversion.
+pub fn checked_f32(value: f64) -> Option<f32> {
+    let rounded = value as f32;
+    (rounded.is_finite() && (value == 0.0 || rounded != 0.0)).then_some(rounded)
+}
+
 pub(crate) fn f32_to_f16_bits(value: f32) -> u16 {
     let bits = value.to_bits();
     let sign = ((bits >> 16) & F16_SIGN_MASK) as u16;
-    let exp_bits = (bits >> F32_SIGNIFICAND_BITS) & F32_EXP_MASK;
+    let exp_bits = ((bits >> F32_SIGNIFICAND_BITS) & F32_EXP_MASK) as u16;
     let frac = bits & F32_FRAC_MASK;
 
-    if exp_bits == F32_EXP_MASK {
+    if u32::from(exp_bits) == F32_EXP_MASK {
         if frac == 0 {
             return sign | F16_INF_BITS;
         }
@@ -238,40 +243,29 @@ pub(crate) fn f32_to_f16_bits(value: f32) -> u16 {
         return sign;
     }
 
-    let unbiased_exp = exp_bits as i32 - F32_EXP_BIAS;
+    let unbiased_exp = i32::from(exp_bits) - i32::from(F32_EXP_BIAS);
     if unbiased_exp > F16_MAX_EXP {
         return sign | F16_INF_BITS;
     }
-    if unbiased_exp >= F16_MIN_NORMAL_EXP {
-        return sign | round_f16_normal(frac, unbiased_exp);
-    }
-    sign | round_f16_subnormal(frac, unbiased_exp)
-}
-
-fn round_f16_normal(frac: u32, unbiased_exp: i32) -> u16 {
-    let exp_field = (unbiased_exp + F16_EXP_BIAS) as u32;
-    let mut half = (exp_field << F16_FRAC_BITS) | (frac >> F16_DISCARDED_BITS);
-    let rem = frac & F16_ROUND_MASK;
-    if rem > F16_ROUND_BIT || (rem == F16_ROUND_BIT && (half & 1) == 1) {
-        half += 1;
-    }
-    half as u16
-}
-
-fn round_f16_subnormal(frac: u32, unbiased_exp: i32) -> u16 {
-    let shift = (-unbiased_exp - 1) as u32;
-    if shift >= u32::BITS {
-        return 0;
-    }
-    let sig = (1u32 << F32_SIGNIFICAND_BITS) | frac;
-    let half = 1u32 << (shift - 1);
-    let truncated = sig >> shift;
-    let rem = sig & ((1u32 << shift) - 1);
-    let mut rounded = truncated;
-    if rem > half || (rem == half && (truncated & 1) == 1) {
-        rounded += 1;
-    }
-    rounded as u16
+    let (prefix, significand, shift) = if unbiased_exp >= F16_MIN_NORMAL_EXP {
+        let exponent = exp_bits - (F32_EXP_BIAS - F16_EXP_BIAS);
+        (exponent << F16_FRAC_BITS, frac, F16_DISCARDED_BITS)
+    } else {
+        if unbiased_exp < F16_MIN_NORMAL_EXP - F16_FRAC_BITS as i32 - 1 {
+            return sign;
+        }
+        (
+            0,
+            (1 << F32_SIGNIFICAND_BITS) | frac,
+            (-unbiased_exp - 1) as u32,
+        )
+    };
+    let mantissa = ((significand >> shift) & F16_FRAC_MASK) as u16;
+    let halfway = 1u32 << (shift - 1);
+    let remainder = significand & ((1u32 << shift) - 1);
+    let increment = remainder > halfway || (remainder == halfway && mantissa & 1 != 0);
+    // Adding after packing carries into the exponent at both normal boundaries.
+    sign | ((prefix | mantissa) + u16::from(increment))
 }
 
 pub(crate) fn f16_bits_to_f32(bits: u16) -> f32 {
@@ -290,7 +284,7 @@ pub(crate) fn f16_bits_to_f32(bits: u16) -> f32 {
             unbiased_exp -= 1;
         }
         let frac32 = (mantissa & F16_FRAC_MASK) << F16_DISCARDED_BITS;
-        let exp32 = ((unbiased_exp + F32_EXP_BIAS) as u32) << F32_SIGNIFICAND_BITS;
+        let exp32 = ((unbiased_exp + i32::from(F32_EXP_BIAS)) as u32) << F32_SIGNIFICAND_BITS;
         return f32::from_bits(sign | exp32 | frac32);
     }
     if exp == F16_EXP_MASK {
@@ -299,7 +293,7 @@ pub(crate) fn f16_bits_to_f32(bits: u16) -> f32 {
         }
         return f32::from_bits(sign | F32_NAN_BASE_BITS | (frac << F16_DISCARDED_BITS));
     }
-    let exp32 = (exp + (F32_EXP_BIAS - F16_EXP_BIAS) as u32) << F32_SIGNIFICAND_BITS;
+    let exp32 = (exp + u32::from(F32_EXP_BIAS - F16_EXP_BIAS)) << F32_SIGNIFICAND_BITS;
     f32::from_bits(sign | exp32 | (frac << F16_DISCARDED_BITS))
 }
 

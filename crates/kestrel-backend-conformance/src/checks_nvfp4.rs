@@ -13,33 +13,38 @@ use kestrel_backend_abi::{
     KestrelQuantSchema,
 };
 
-use crate::checks_expert_pool_util::cached_with;
-use crate::dtype::encode_u32;
+use crate::checks_expert_pool_util::{NativePoolCase, check_native_pool};
 use crate::golden::{self, GemmGolden};
-use crate::golden_expert_pool::{SharedGolden, dense_values, moe_forward_cached_golden};
+use crate::golden_expert_pool::SharedGolden;
 use crate::golden_native_quant::{NVFP4_GROUP_ELEMENTS, kind_label, nvfp4_fixture};
 use crate::harness::{
     allocate, allocation_bytes, compare_close, dense_view, download_f32,
     expect_client_invalid_argument, open_session, representable_values, run_for_dtypes, sync,
-    upload_bytes, upload_f32,
+    upload_f32,
 };
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Keep operation parameters in backend contract order"
-)]
+struct WeightCheck<'a> {
+    pub(super) dtype: u32,
+    pub(super) prepared: &'a PreparedWeight,
+    pub(super) weight_values: &'a [f32],
+}
+
+use crate::checks_embedding::{EmbeddingCheck, check_embedding};
+
 fn check_gemm(
     ctx: &Context,
     stream: &Stream,
-    dtype: u32,
-    prepared: &PreparedWeight,
-    weight_values: &[f32],
+    weight: WeightCheck<'_>,
     a_values: &[f32],
-    m: usize,
-    n: usize,
-    k: usize,
+    [m, n, k]: [usize; 3],
     label: &str,
 ) -> Result<(), String> {
+    let WeightCheck {
+        dtype,
+        prepared,
+        weight_values,
+    } = weight;
+
     let expected = golden::gemm(&GemmGolden {
         a: a_values,
         weight: weight_values,
@@ -76,56 +81,6 @@ fn check_gemm(
     compare_close(&actual, &expected, dtype, label)
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Keep operation parameters in backend contract order"
-)]
-fn check_embedding(
-    ctx: &Context,
-    stream: &Stream,
-    dtype: u32,
-    prepared: &PreparedWeight,
-    weight_values: &[f32],
-    tokens: &[u32],
-    vocab: usize,
-    hidden: usize,
-    label: &str,
-) -> Result<(), String> {
-    let token_buffer = upload_bytes(ctx, stream, &encode_u32(tokens))?;
-    let out_shape = [tokens.len() as u64, hidden as u64];
-    let out_buffer = allocate(ctx, allocation_bytes(&out_shape, dtype)?)?;
-    {
-        let token_view = dense_view(&token_buffer, KESTREL_DTYPE_UINT32, &[tokens.len() as u64])?;
-        let out_view = dense_view(&out_buffer, dtype, &out_shape)?;
-        ctx.embedding_lookup(
-            stream,
-            &kestrel_backend::EmbeddingArgs {
-                weight: prepared,
-                token_ids: token_view,
-                out: out_view,
-            },
-        )
-        .map_err(|error| format!("{label} embedding_lookup failed: {error}"))?;
-    }
-    sync(stream)?;
-    let actual = download_f32(ctx, stream, &out_buffer, dtype)?;
-    let mut expected = Vec::with_capacity(tokens.len() * hidden);
-    for &token in tokens {
-        let row = usize::try_from(token).map_err(|_| format!("{label} token exceeds usize"))?;
-        let start = row
-            .checked_mul(hidden)
-            .ok_or_else(|| format!("{label} token offset overflows"))?;
-        let end = start
-            .checked_add(hidden)
-            .ok_or_else(|| format!("{label} token range overflows"))?;
-        let row_values = weight_values
-            .get(start..end)
-            .ok_or_else(|| format!("{label} row {row} unavailable for vocab {vocab}"))?;
-        expected.extend(row_values.iter().map(|&value| f64::from(value)));
-    }
-    compare_close(&actual, &expected, dtype, label)
-}
-
 fn verify_weight(ctx: &Context, stream: &Stream, dtype: u32) -> Result<(), String> {
     let rows = 2usize;
     let cols = 2 * NVFP4_GROUP_ELEMENTS;
@@ -140,37 +95,39 @@ fn verify_weight(ctx: &Context, stream: &Stream, dtype: u32) -> Result<(), Strin
     check_gemm(
         ctx,
         stream,
-        dtype,
-        &prepared,
-        &fixture.values,
+        WeightCheck {
+            dtype,
+            prepared: &prepared,
+            weight_values: &fixture.values,
+        },
         &a_values,
-        rows,
-        rows,
-        cols,
+        [rows, rows, cols],
         "NVFP4 gemm",
     )?;
     let a_values2 = representable_values(3, rows * cols);
     check_gemm(
         ctx,
         stream,
-        dtype,
-        &prepared,
-        &fixture.values,
+        WeightCheck {
+            dtype,
+            prepared: &prepared,
+            weight_values: &fixture.values,
+        },
         &a_values2,
-        rows,
-        rows,
-        cols,
+        [rows, rows, cols],
         "NVFP4 gemm varied input",
     )?;
     check_embedding(
         ctx,
         stream,
         dtype,
-        &prepared,
-        &fixture.values,
+        EmbeddingCheck {
+            prepared: &prepared,
+            weight_values: &fixture.values,
+            vocab: rows,
+            hidden: cols,
+        },
         &[1, 0, 1],
-        rows,
-        cols,
         "NVFP4 embedding",
     )
 }
@@ -184,9 +141,6 @@ fn verify_pool(
     let hidden = NVFP4_GROUP_ELEMENTS;
     let intermediate = NVFP4_GROUP_ELEMENTS;
     let shared_intermediate = NVFP4_GROUP_ELEMENTS;
-    let experts = 2usize;
-    let top_k = 1usize;
-    let tokens = 2usize;
     let max_slots = 2usize;
     let seed = 500 + KESTREL_QUANT_NVFP4 as usize * 10;
     let gate0 = nvfp4_fixture(2 * intermediate, hidden, seed)?;
@@ -239,6 +193,57 @@ fn verify_pool(
         &down1.scales,
     )
     .map_err(|error| format!("NVFP4 down1 descriptor: {error}"))?;
+    verify_upload(
+        &pool,
+        stream,
+        batch_upload,
+        [(gate0_desc, down0_desc), (gate1_desc, down1_desc)],
+    )?;
+    let prepare_nvfp4 = |rows: usize,
+                         cols: usize,
+                         fixture: &crate::golden_native_quant::Nvfp4Fixture|
+     -> Result<PreparedWeight, String> {
+        let shape = [rows as u64, cols as u64];
+        let view = WeightView::host_nvfp4(&shape, &fixture.data, &fixture.scales)
+            .map_err(|error| format!("NVFP4 weight view failed: {error}"))?;
+        ctx.prepare_weight(&view)
+            .map_err(|error| format!("NVFP4 weight prepare failed: {error}"))
+    };
+    let shared_up_weight = prepare_nvfp4(2 * shared_intermediate, hidden, &shared_up)?;
+    let shared_down_weight = prepare_nvfp4(hidden, shared_intermediate, &shared_down)?;
+    let shared_gate_weight = prepare_nvfp4(1, hidden, &shared_gate)?;
+
+    check_native_pool(
+        ctx,
+        stream,
+        dtype,
+        NativePoolCase {
+            label: "NVFP4",
+            pool: &pool,
+            width: hidden,
+            seed,
+            slots: [
+                (&gate0.values, &down0.values),
+                (&gate1.values, &down1.values),
+            ],
+            shared: SharedGolden {
+                gate_up: &shared_up.values,
+                down: &shared_down.values,
+                gate_weight: Some(&shared_gate.values),
+                intermediate: shared_intermediate,
+            },
+            weights: [&shared_up_weight, &shared_down_weight, &shared_gate_weight],
+        },
+    )
+}
+
+fn verify_upload(
+    pool: &kestrel_backend::ExpertPool,
+    stream: &Stream,
+    batch_upload: bool,
+    [(gate0_desc, down0_desc), (gate1_desc, down1_desc)]: [(HostQuantMatrix<'_>, HostQuantMatrix<'_>);
+        2],
+) -> Result<(), String> {
     if batch_upload {
         pool.upload_batch(
             stream,
@@ -280,100 +285,6 @@ fn verify_pool(
             pool.upload(stream, slot, gate, down)
                 .map_err(|error| format!("NVFP4 upload slot {slot} failed: {error}"))?;
         }
-    }
-    let prepare_nvfp4 = |rows: usize,
-                         cols: usize,
-                         fixture: &crate::golden_native_quant::Nvfp4Fixture|
-     -> Result<PreparedWeight, String> {
-        let shape = [rows as u64, cols as u64];
-        let view = WeightView::host_nvfp4(&shape, &fixture.data, &fixture.scales)
-            .map_err(|error| format!("NVFP4 weight view failed: {error}"))?;
-        ctx.prepare_weight(&view)
-            .map_err(|error| format!("NVFP4 weight prepare failed: {error}"))
-    };
-    let shared_up_weight = prepare_nvfp4(2 * shared_intermediate, hidden, &shared_up)?;
-    let shared_down_weight = prepare_nvfp4(hidden, shared_intermediate, &shared_down)?;
-    let shared_gate_weight = prepare_nvfp4(1, hidden, &shared_gate)?;
-
-    let hidden_values = dense_values(tokens, hidden, seed + 7);
-    let hidden_buffer = upload_f32(ctx, stream, &hidden_values, dtype)?;
-    let idx_values = [0u32, 1u32];
-    let prob_values = [0.5f32, 0.75f32];
-    let slot_values = [0u32, 1u32];
-    let idx_buffer = upload_bytes(ctx, stream, &encode_u32(&idx_values))?;
-    let prob_buffer = upload_f32(ctx, stream, &prob_values, KESTREL_DTYPE_F32)?;
-    let slots_buffer = upload_bytes(ctx, stream, &encode_u32(&slot_values))?;
-    let slot_refs: Vec<Option<(&[f32], &[f32])>> = vec![
-        Some((gate0.values.as_slice(), down0.values.as_slice())),
-        Some((gate1.values.as_slice(), down1.values.as_slice())),
-    ];
-    for shared_mode in [0u8, 2u8] {
-        let label = format!("NVFP4 cached shared {shared_mode}");
-        let out_buffer = allocate(
-            ctx,
-            allocation_bytes(&[tokens as u64, hidden as u64], dtype)?,
-        )?;
-        let (up, down_w, gate_w) = if shared_mode > 0 {
-            (
-                Some(&shared_up_weight),
-                Some(&shared_down_weight),
-                Some(&shared_gate_weight),
-            )
-        } else {
-            (None, None, None)
-        };
-        cached_with(
-            ctx,
-            stream,
-            dense_view(&hidden_buffer, dtype, &[tokens as u64, hidden as u64])?,
-            dense_view(&out_buffer, dtype, &[tokens as u64, hidden as u64])?,
-            dense_view(
-                &idx_buffer,
-                KESTREL_DTYPE_UINT32,
-                &[tokens as u64, top_k as u64],
-            )?,
-            dense_view(
-                &prob_buffer,
-                KESTREL_DTYPE_F32,
-                &[tokens as u64, top_k as u64],
-            )?,
-            dense_view(&slots_buffer, KESTREL_DTYPE_UINT32, &[experts as u64])?,
-            &pool,
-            up,
-            down_w,
-            gate_w,
-            fixture_dim(experts),
-            fixture_dim(top_k),
-            fixture_dim(intermediate),
-            if shared_mode > 0 {
-                fixture_dim(shared_intermediate)
-            } else {
-                0
-            },
-            fixture_dim(hidden),
-        )
-        .map_err(|error| format!("{label} forward failed: {error}"))?;
-        sync(stream)?;
-        let actual = download_f32(ctx, stream, &out_buffer, dtype)?;
-        let shared_golden = (shared_mode > 0).then_some(SharedGolden {
-            gate_up: &shared_up.values,
-            down: &shared_down.values,
-            gate_weight: Some(&shared_gate.values),
-            intermediate: shared_intermediate,
-        });
-        let expected = moe_forward_cached_golden(
-            &hidden_values,
-            tokens,
-            hidden,
-            intermediate,
-            top_k,
-            &idx_values,
-            &prob_values,
-            &slot_values,
-            &slot_refs,
-            shared_golden.as_ref(),
-        )?;
-        compare_close(&actual, &expected, dtype, &label)?;
     }
     Ok(())
 }
@@ -463,7 +374,11 @@ fn verify_negative_validation(ctx: &Context, stream: &Stream) -> Result<(), Stri
         ctx.create_expert_pool(1, bad_layout).map(|_| ()),
     )?;
 
-    // A pool upload with a malformed scales tail must fail closed.
+    verify_invalid_pool_uploads(ctx, stream)
+}
+
+fn verify_invalid_pool_uploads(ctx: &Context, stream: &Stream) -> Result<(), String> {
+    let cols = NVFP4_GROUP_ELEMENTS; // A pool upload with a malformed scales tail must fail closed.
     let layout = ExpertPoolLayout {
         gate_up_rows: fixture_dim(2 * cols),
         gate_up_cols: fixture_dim(cols),

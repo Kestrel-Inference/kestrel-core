@@ -257,7 +257,7 @@ fn rejects_invalid_scalar_parameters() {
         assert_config_error(parse(&value));
     }
 
-    for eps in [-1e-6, -1.0] {
+    for eps in [-1e-6, -1.0, 1e-100, 1e100] {
         let mut value = base_value();
         value["rms_norm_eps"] = json!(eps);
         assert_config_error(parse(&value));

@@ -396,8 +396,8 @@ fn parse_rank_file(vocab_text: &str) -> Result<ParsedRanks, ChatError> {
         seen[index] = true;
         token_bytes[index] = bytes;
     }
-    for byte in 0u16..=255 {
-        let single = [byte as u8];
+    for byte in 0..=u8::MAX {
+        let single = [byte];
         if !mergeable_ranks.contains_key(single.as_slice()) {
             return Err(ChatError::Tokenizer(format!(
                 "tiktoken.model is missing the single-byte token 0x{byte:02x}"

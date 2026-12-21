@@ -32,18 +32,13 @@ pub fn resolve_mrope_config(
     explicit_section: Option<[i32; 3]>,
     explicit_interleaved: Option<bool>,
 ) -> ([i32; 3], bool) {
-    let half_rot = (rotary_dim / 2) as i32;
-    let section = match explicit_section {
-        Some(sec)
-            if sec[0] >= 0
-                && sec[1] >= 0
-                && sec[2] >= 0
-                && sec[0].saturating_add(sec[1]).saturating_add(sec[2]) == half_rot =>
-        {
-            sec
-        }
-        _ => default_mrope_section(rotary_dim),
-    };
+    let section = explicit_section
+        .filter(|values| {
+            values.iter().try_fold(0usize, |sum, &value| {
+                sum.checked_add(usize::try_from(value).ok()?)
+            }) == Some(rotary_dim / 2)
+        })
+        .unwrap_or_else(|| default_mrope_section(rotary_dim));
     let interleaved = explicit_interleaved.unwrap_or(DEFAULT_MROPE_INTERLEAVED);
     (section, interleaved)
 }
@@ -204,6 +199,13 @@ mod tests {
             assert!(section[0] >= section[1] && section[1] >= section[2]);
             assert!(section[0] - section[2] <= 1);
         }
+    }
+
+    #[test]
+    fn overflowing_explicit_sections_cannot_match_by_saturation() {
+        let dim = i32::MAX as usize * 2;
+        let (section, _) = resolve_mrope_config(dim, Some([i32::MAX, 1, 0]), None);
+        assert_eq!(section, default_mrope_section(dim));
     }
 
     #[test]

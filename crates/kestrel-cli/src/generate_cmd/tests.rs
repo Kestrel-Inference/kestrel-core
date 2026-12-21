@@ -11,8 +11,7 @@ use serde_json::Value;
 
 use super::{
     PreparedPrompt, build_engine_config, build_generate_request, build_sampling_params,
-    default_stop_tokens, load_engine, merge_stop_tokens, prepare_prompt, spec_stats_line,
-    strip_trailing_eos,
+    load_engine, merge_stop_tokens, prepare_prompt, spec_stats_line, strip_trailing_eos,
 };
 use crate::cli_args::{Cli, Commands, GenerateArgs, build_model_options};
 
@@ -69,7 +68,7 @@ impl TestModelDir {
         fs::write(path.join("tokenizer.json"), TEST_TOKENIZER_JSON).expect("write tokenizer.json");
         fs::write(
             path.join("config.json"),
-            format!(r#"{{"eos_token_id": [{TEST_EOS_TOKEN_ID}, {TEST_ENDOFTEXT_ID}]}}"#),
+            format!(r#"{{"max_position_embeddings":1048576,"eos_token_id": [{TEST_EOS_TOKEN_ID}, {TEST_ENDOFTEXT_ID}]}}"#),
         )
         .expect("write config.json");
         Self { path }
@@ -130,18 +129,14 @@ fn model_option<'a>(config: &'a kestrel_engine::EngineConfig, key: &str) -> Opti
 #[test]
 fn build_engine_config_maps_defaults() {
     let args = prompt_ids_args(&[]);
-    let config = build_engine_config(&args).expect("valid engine config");
+    let config = build_engine_config(&args, None).expect("valid engine config");
     assert_eq!(config.max_context, 256);
     assert_eq!(config.max_sequences, 1);
     assert_eq!(config.block_size, 16);
     assert_eq!(config.compute_dtype, None);
     assert_eq!(config.kv_blocks_override, None);
     assert_eq!(config.post_load_vram_reserve_bytes, 512 * 1024 * 1024);
-    assert_eq!(config.model_options.len(), 1);
-    assert_eq!(
-        model_option(&config, "vramReserveBytes"),
-        Some(&Value::String("536870912".to_string()))
-    );
+    assert!(config.model_options.is_empty());
 }
 
 #[test]
@@ -164,7 +159,7 @@ fn build_engine_config_maps_overrides() {
         "--vram-reserve-mb",
         "1024",
     ]);
-    let config = build_engine_config(&args).expect("valid engine config");
+    let config = build_engine_config(&args, None).expect("valid engine config");
     assert_eq!(config.max_context, 512);
     assert_eq!(config.max_sequences, 2);
     assert_eq!(config.block_size, 8);
@@ -189,7 +184,7 @@ fn build_engine_config_maps_overrides() {
 #[test]
 fn build_engine_config_allows_zero_vram_reserve() {
     let args = prompt_ids_args(&["--vram-reserve-mb", "0"]);
-    let config = build_engine_config(&args).expect("zero disables guard");
+    let config = build_engine_config(&args, None).expect("zero disables guard");
     assert_eq!(config.post_load_vram_reserve_bytes, 0);
     assert_eq!(
         model_option(&config, "vramReserveBytes"),
@@ -200,7 +195,7 @@ fn build_engine_config_allows_zero_vram_reserve() {
 #[test]
 fn build_engine_config_allows_zero_model_option_values() {
     let args = prompt_ids_args(&["--model-option", "prefillChunkTokens=0"]);
-    let config = build_engine_config(&args).expect("zero model option");
+    let config = build_engine_config(&args, None).expect("zero model option");
     assert_eq!(
         model_option(&config, "prefillChunkTokens"),
         Some(&Value::String("0".to_string()))
@@ -211,7 +206,7 @@ fn build_engine_config_allows_zero_model_option_values() {
 fn build_engine_config_rejects_invalid_model_options_and_vram_overflow() {
     let overflow = u64::MAX.to_string();
     let args = prompt_ids_args(&["--vram-reserve-mb", overflow.as_str()]);
-    let error = build_engine_config(&args).expect_err("overflow must fail");
+    let error = build_engine_config(&args, None).expect_err("overflow must fail");
     assert!(
         error.to_string().contains("overflows"),
         "unexpected error: {error:#}"
@@ -221,14 +216,14 @@ fn build_engine_config_rejects_invalid_model_options_and_vram_overflow() {
         ("--model-option", "=value", "key must not be empty"),
     ] {
         let args = prompt_ids_args(&[flag, value]);
-        let error = build_engine_config(&args).expect_err("invalid model option must fail");
+        let error = build_engine_config(&args, None).expect_err("invalid model option must fail");
         assert!(
             error.to_string().contains(fragment),
             "unexpected error for {value}: {error:#}"
         );
     }
     let args = prompt_ids_args(&["--model-option", "dup=1", "--model-option", "dup=2"]);
-    let error = build_engine_config(&args).expect_err("duplicate model option must fail");
+    let error = build_engine_config(&args, None).expect_err("duplicate model option must fail");
     assert!(
         error.to_string().contains("duplicate"),
         "unexpected error: {error:#}"
@@ -243,7 +238,7 @@ fn build_engine_config_maps_compute_dtypes() {
         ("bf16", KESTREL_DTYPE_BF16),
     ] {
         let args = prompt_ids_args(&["--compute-dtype", raw]);
-        let config = build_engine_config(&args).expect("valid compute dtype");
+        let config = build_engine_config(&args, None).expect("valid compute dtype");
         assert_eq!(config.compute_dtype, Some(expected));
     }
 }
@@ -251,7 +246,7 @@ fn build_engine_config_maps_compute_dtypes() {
 #[test]
 fn build_engine_config_rejects_invalid_compute_dtype() {
     let args = prompt_ids_args(&["--compute-dtype", "int8"]);
-    let error = build_engine_config(&args).expect_err("invalid compute dtype must fail");
+    let error = build_engine_config(&args, None).expect_err("invalid compute dtype must fail");
     assert!(
         error.to_string().contains("unsupported compute dtype"),
         "unexpected error: {error:#}"
@@ -288,11 +283,11 @@ fn prepare_prompt_parses_token_ids_without_protocol() {
     } = prepare(&args).expect("valid prompt ids");
     assert_eq!(tokens, vec![1, 2, 3]);
     assert!(protocol.is_none());
-    assert!(
-        default_stop_tokens(protocol.as_deref())
-            .expect("no protocol has no default stops")
-            .is_empty()
-    );
+    let config = build_engine_config(&args, None).expect("ID context");
+    let request = build_generate_request(&args, tokens, &[], Vec::new(), config.max_context)
+        .expect("ID request");
+    assert_eq!(request.max_new_tokens, 253);
+    assert!(request.stop_tokens.is_empty());
 }
 
 #[test]
@@ -497,7 +492,7 @@ fn load_engine_rejects_invalid_stage_plugin_spec() {
         "--prompt-ids",
         "1",
     ]);
-    let config = build_engine_config(&args).expect("valid engine config");
+    let config = build_engine_config(&args, None).expect("valid engine config");
     let error = load_engine(&args, config)
         .err()
         .expect("invalid stage spec must fail");
@@ -523,7 +518,7 @@ fn load_engine_package_requires_single_backend_stage() {
         "--prompt-ids",
         "1",
     ]);
-    let config = build_engine_config(&args).expect("valid engine config");
+    let config = build_engine_config(&args, None).expect("valid engine config");
     let error = load_engine(&args, config)
         .err()
         .expect("multi-stage package must fail");
@@ -544,6 +539,40 @@ fn merge_stop_tokens_keeps_default_then_explicit_order_without_duplicates() {
 }
 
 #[test]
+fn output_budget_preserves_zero_and_checks_the_window_before_loading() {
+    for (extra, expected) in [
+        (vec!["--max-context", "512"], Some(509)),
+        (vec!["--max-context", "3"], Some(0)),
+        (vec!["--max-new-tokens", "0"], Some(0)),
+        (vec!["--max-context", "2"], None),
+        (vec!["--max-context", "3", "--max-new-tokens", "1"], None),
+    ] {
+        let args = prompt_ids_args(&extra);
+        let config = build_engine_config(&args, None).expect("context");
+        let request =
+            build_generate_request(&args, vec![1, 2, 3], &[], Vec::new(), config.max_context);
+        assert_eq!(
+            request.ok().map(|r| r.max_new_tokens),
+            expected,
+            "{extra:?}"
+        );
+    }
+    assert!(build_engine_config(&prompt_ids_args(&["--max-context", "0"]), None).is_err());
+}
+
+#[test]
+fn explicit_context_respects_the_model_window() {
+    let directory = TestModelDir::with_tokenizer_and_eos();
+    let protocol = super::DenseProtocol::load(directory.path()).expect("protocol");
+    let info = super::ModelProtocol::info(&protocol).expect("model info");
+    for (budget, expected) in [("524288", 524_288), ("1048577", 1_048_576)] {
+        let args = prompt_ids_args(&["--max-context", budget]);
+        let config = build_engine_config(&args, Some(&info)).expect("model context");
+        assert_eq!(config.max_context, expected);
+    }
+}
+
+#[test]
 fn build_generate_request_uses_explicit_stops_only_for_token_id_prompt() {
     let args = prompt_ids_args(&[
         "--stop-token",
@@ -560,9 +589,10 @@ fn build_generate_request_uses_explicit_stops_only_for_token_id_prompt() {
     let PreparedPrompt {
         tokens, protocol, ..
     } = prepare(&args).expect("valid prompt ids");
-    let defaults = default_stop_tokens(protocol.as_deref()).expect("default stops");
-    assert!(defaults.is_empty());
-    let request = build_generate_request(&args, tokens, &defaults, Vec::new());
+    assert!(protocol.is_none());
+    let config = build_engine_config(&args, None).expect("ID context");
+    let request = build_generate_request(&args, tokens, &[], Vec::new(), config.max_context)
+        .expect("ID request");
     assert_eq!(request.prompt, vec![1, 2, 3]);
     assert_eq!(request.max_new_tokens, 8);
     assert_eq!(request.sampling.temperature, 0.5);
@@ -606,10 +636,23 @@ fn build_generate_request_defaults_text_prompt_stops_to_protocol_info_stops() {
             .expect("protocol detokenizes"),
         "hello world"
     );
-    let defaults = default_stop_tokens(Some(protocol.as_ref())).expect("protocol stop tokens");
-    assert_eq!(defaults, vec![TEST_EOS_TOKEN_ID, TEST_ENDOFTEXT_ID]);
-    let request = build_generate_request(&args, tokens, &defaults, Vec::new());
+    let info = protocol.info().expect("protocol info");
+    assert_eq!(
+        info.stop_token_ids,
+        vec![TEST_EOS_TOKEN_ID, TEST_ENDOFTEXT_ID]
+    );
+    let config = build_engine_config(&args, Some(&info)).expect("model context");
+    assert_eq!(config.max_context, 1_048_576);
+    let request = build_generate_request(
+        &args,
+        tokens,
+        &info.stop_token_ids,
+        Vec::new(),
+        config.max_context,
+    )
+    .expect("text request");
     assert_eq!(request.prompt, vec![TEST_HELLO_ID, TEST_WORLD_ID]);
+    assert_eq!(request.max_new_tokens, 1_048_574);
     assert_eq!(
         request.stop_tokens,
         vec![TEST_EOS_TOKEN_ID, TEST_ENDOFTEXT_ID, TEST_WORLD_ID, 9]
@@ -655,4 +698,22 @@ fn parses_generate_args_with_repeated_images() {
         args.image,
         vec![PathBuf::from("one.png"), PathBuf::from("two.jpg")]
     );
+}
+
+#[test]
+fn explicit_reserve_is_not_overwritten_by_cli_defaults() {
+    let args = prompt_ids_args(&["--model-option", "vramReserveBytes=33554432"]);
+    let config = build_engine_config(&args, None).unwrap();
+    assert_eq!(config.post_load_vram_reserve_bytes, 33554432);
+    assert_eq!(
+        model_option(&config, "vramReserveBytes"),
+        Some(&Value::String("33554432".into()))
+    );
+    let conflict = prompt_ids_args(&[
+        "--model-option",
+        "vramReserveBytes=0",
+        "--vram-reserve-mb",
+        "64",
+    ]);
+    assert!(build_engine_config(&conflict, None).is_err());
 }

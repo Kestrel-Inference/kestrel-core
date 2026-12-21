@@ -41,31 +41,47 @@ impl PendingJob {
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-)]
+pub(crate) struct EngineSource {
+    pub(crate) stage_backends: Vec<StageBackend>,
+    pub(crate) model_package: Option<PathBuf>,
+    pub(crate) model_dir: PathBuf,
+    pub(crate) engine_config: EngineConfig,
+}
+
+impl EngineSource {
+    fn load(self) -> Result<LoadedEngine, kestrel_engine::EngineError> {
+        let Self {
+            stage_backends,
+            model_package,
+            model_dir,
+            engine_config,
+        } = self;
+        match model_package {
+            Some(package) if stage_backends.len() == 1 => {
+                LoadedEngine::load_package(&package, &stage_backends[0], &model_dir, engine_config)
+            }
+            Some(_) => Err(kestrel_engine::EngineError::Unsupported(
+                "model packages support exactly one backend stage".to_string(),
+            )),
+            None => LoadedEngine::load_stages(&stage_backends, &model_dir, engine_config),
+        }
+    }
+}
+
+pub(crate) struct BatchPolicy {
+    pub(crate) max_batch: usize,
+    pub(crate) scheduler: SchedulerPolicyConfig,
+}
+
 pub(crate) fn run(
-    stage_backends: Vec<StageBackend>,
-    model_package: Option<PathBuf>,
-    model_dir: PathBuf,
-    engine_config: EngineConfig,
-    max_batch: usize,
-    scheduler: SchedulerPolicyConfig,
+    source: EngineSource,
+    policy: BatchPolicy,
     metrics: MetricsState,
     mut receiver: mpsc::UnboundedReceiver<Job>,
     ready: SyncSender<Result<(), String>>,
 ) {
-    let max_sequences = engine_config.max_sequences;
-    let loaded = match model_package {
-        Some(package) if stage_backends.len() == 1 => {
-            LoadedEngine::load_package(&package, &stage_backends[0], &model_dir, engine_config)
-        }
-        Some(_) => Err(kestrel_engine::EngineError::Unsupported(
-            "model packages support exactly one backend stage".to_string(),
-        )),
-        None => LoadedEngine::load_stages(&stage_backends, &model_dir, engine_config),
-    };
+    let max_sequences = source.engine_config.max_sequences;
+    let loaded = source.load();
     let mut engine = match loaded {
         Ok(engine) => engine,
         Err(error) => {
@@ -73,15 +89,13 @@ pub(crate) fn run(
             return;
         }
     };
-    metrics.set_scheduler(scheduler.policy, scheduler.conservativeness);
+    metrics.set_scheduler(policy.scheduler.policy, policy.scheduler.conservativeness);
     metrics.set_scheduler_queue_depth(0);
     update_expert_offload_metrics(&engine, &metrics);
     update_kv_tier_metrics(&engine, &metrics);
     if ready.send(Ok(())).is_err() {
         return;
     }
-    let watermark = scheduler.watermark();
-    let policy = scheduler.policy;
     let mut pending: VecDeque<PendingJob> = VecDeque::new();
     let mut recent_prompts: Vec<Vec<u32>> = Vec::new();
     loop {
@@ -96,6 +110,46 @@ pub(crate) fn run(
         }
         metrics.set_scheduler_queue_depth(pending.len());
 
+        let batch = policy.admit(
+            &engine,
+            &mut pending,
+            &recent_prompts,
+            max_sequences,
+            &metrics,
+        );
+        if batch.is_empty() && !pending.is_empty() {
+            debug_assert!(false, "scheduler deferred every pending request");
+            continue;
+        }
+        metrics.set_scheduler_queue_depth(pending.len());
+
+        let prompts = process_batch(&mut engine, batch, &metrics);
+        for prompt in prompts {
+            if recent_prompts.len() >= RECENT_PROMPT_HISTORY_CAP {
+                recent_prompts.remove(0);
+            }
+            recent_prompts.push(prompt);
+        }
+        metrics.update(engine.spec_stats());
+        metrics.update_prefix(
+            engine.prefix_cache_stats(),
+            engine.prefix_cache_tier_metrics(),
+        );
+        update_expert_offload_metrics(&engine, &metrics);
+        update_kv_tier_metrics(&engine, &metrics);
+    }
+}
+
+impl BatchPolicy {
+    fn admit(
+        &self,
+        engine: &LoadedEngine,
+        pending: &mut VecDeque<PendingJob>,
+        recent_prompts: &[Vec<u32>],
+        max_sequences: usize,
+        metrics: &MetricsState,
+    ) -> Vec<Job> {
+        let policy = self.scheduler.policy;
         let capacity = engine.kv_capacity();
         let resident_prefix_tokens: Vec<usize> = match policy {
             SchedulePolicy::Lpm => pending
@@ -117,13 +171,13 @@ pub(crate) fn run(
                 .collect();
             let spec = SelectionSpec {
                 policy,
-                watermark,
-                lpm_max_wait_steps: scheduler.lpm_max_wait_steps,
-                max_batch,
+                watermark: self.scheduler.watermark(),
+                lpm_max_wait_steps: self.scheduler.lpm_max_wait_steps,
+                max_batch: self.max_batch,
                 max_sequences: Some(max_sequences),
                 capacity,
                 resident_prefix_tokens: &resident_prefix_tokens,
-                recent_prefixes: &recent_prompts,
+                recent_prefixes: recent_prompts,
                 now: Instant::now(),
             };
             let outcome = select_batch(&mut entries, &spec);
@@ -141,7 +195,7 @@ pub(crate) fn run(
         metrics.record_admission_deferred(u64::try_from(outcome.deferred).unwrap_or(u64::MAX));
 
         let mut slots: Vec<Option<PendingJob>> =
-            std::mem::take(&mut pending).into_iter().map(Some).collect();
+            std::mem::take(pending).into_iter().map(Some).collect();
         let mut batch = Vec::with_capacity(outcome.selected.len());
         for index in outcome.selected {
             if let Some(pending_job) = slots.get_mut(index).and_then(Option::take) {
@@ -152,27 +206,9 @@ pub(crate) fn run(
         for pending_job in slots.into_iter().flatten() {
             remaining.push_back(pending_job);
         }
-        pending = remaining;
-        if batch.is_empty() && !pending.is_empty() {
-            debug_assert!(false, "scheduler deferred every pending request");
-            continue;
-        }
-        metrics.set_scheduler_queue_depth(pending.len());
+        *pending = remaining;
 
-        let prompts = process_batch(&mut engine, batch, &metrics);
-        for prompt in prompts {
-            if recent_prompts.len() >= RECENT_PROMPT_HISTORY_CAP {
-                recent_prompts.remove(0);
-            }
-            recent_prompts.push(prompt);
-        }
-        metrics.update(engine.spec_stats());
-        metrics.update_prefix(
-            engine.prefix_cache_stats(),
-            engine.prefix_cache_tier_metrics(),
-        );
-        update_expert_offload_metrics(&engine, &metrics);
-        update_kv_tier_metrics(&engine, &metrics);
+        batch
     }
 }
 

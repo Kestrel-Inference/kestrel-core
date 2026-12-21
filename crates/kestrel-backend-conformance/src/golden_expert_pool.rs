@@ -3,6 +3,7 @@
 //! CPU golden reference for ABI v1.5 tiered-expert ops: host quantized
 //! matrices, router top-k selection, and cached-slot MoE forward.
 
+use crate::dtype::{dot_f32, round_f32};
 use crate::harness::{fixture_dim, fixture_len};
 use core::cmp::Ordering;
 
@@ -11,6 +12,19 @@ use kestrel_backend_abi::{KESTREL_QUANT_BLOCK_SCALED, KESTREL_QUANT_PER_CHANNEL}
 use crate::golden_quant::{
     INT4_GROUP_SIZE, decode_block_scaled_int4, decode_per_channel_int8, f16_scale_bytes,
 };
+
+pub(crate) struct CachedRouting<'a> {
+    pub(crate) selected_idx: &'a [u32],
+    pub(crate) selected_prob: &'a [f32],
+    pub(crate) expert_slots: &'a [u32],
+    pub(crate) top_k: usize,
+}
+
+pub(crate) struct CachedExperts<'a> {
+    pub(crate) intermediate: usize,
+    pub(crate) slots: &'a [Option<(&'a [f32], &'a [f32])>],
+    pub(crate) shared: Option<&'a SharedGolden<'a>>,
+}
 
 const SCALE_CYCLE: [f32; 8] = [0.25, 0.5, 0.125, -0.25, 0.375, 0.0625, -0.125, 0.1875];
 const VALUE_CYCLE: [f32; 8] = [-0.5, 0.25, 0.75, -0.25, 0.5, -0.75, 0.125, -0.125];
@@ -57,8 +71,12 @@ pub(crate) fn quant_matrix(
             let mut data = Vec::with_capacity(numel / 2);
             for pair_index in 0..(numel / 2) {
                 let base = pair_index * 2;
-                let q0 = ((base * 7 + seed) % 15) as i32 - 7;
-                let q1 = (((base + 1) * 7 + seed) % 15) as i32 - 7;
+                let q0 = i32::try_from((base * 7 + seed) % 15)
+                    .map_err(|_| "quantized fixture code exceeds i32")?
+                    - 7;
+                let q1 = i32::try_from(((base + 1) * 7 + seed) % 15)
+                    .map_err(|_| "quantized fixture code exceeds i32")?
+                    - 7;
                 let low = (q0 & 0x0F) as u8;
                 let high = (q1 & 0x0F) as u8;
                 data.push(low | (high << 4));
@@ -85,8 +103,14 @@ pub(crate) fn quant_matrix(
                 .ok_or_else(|| String::from("quant matrix element count overflows usize"))?;
             let mut data = Vec::with_capacity(numel);
             for index in 0..numel {
-                let q = ((index * 13 + seed * 3) % 251) as i32 - 125;
-                data.push((q as i8) as u8);
+                let q = i32::try_from((index * 13 + seed * 3) % 251)
+                    .map_err(|_| "quantized fixture code exceeds i32")?
+                    - 125;
+                data.push(
+                    i8::try_from(q)
+                        .map_err(|_| "fixture code exceeds i8")?
+                        .cast_unsigned(),
+                );
             }
             let scale_values: Vec<f32> = (0..rows_usize)
                 .map(|row| SCALE_CYCLE[(row + seed) % SCALE_CYCLE.len()])
@@ -103,21 +127,14 @@ pub(crate) fn quant_matrix(
     }
 }
 
-fn dot_f64(left: &[f32], right: &[f32]) -> f64 {
-    left.iter()
-        .zip(right.iter())
-        .map(|(&a, &b)| f64::from(a) * f64::from(b))
-        .sum()
-}
-
 fn silu_f32(value: f32) -> f32 {
     let value = f64::from(value);
-    (value / (1.0 + (-value).exp())) as f32
+    round_f32(value / (1.0 + (-value).exp()))
 }
 
 fn sigmoid_f32(value: f32) -> f32 {
     let value = f64::from(value);
-    (1.0 / (1.0 + (-value).exp())) as f32
+    round_f32(1.0 / (1.0 + (-value).exp()))
 }
 
 pub(crate) struct RouteGolden {
@@ -127,8 +144,7 @@ pub(crate) struct RouteGolden {
 
 pub(crate) fn moe_route_golden(
     hidden: &[f32],
-    tokens: usize,
-    hidden_size: usize,
+    [tokens, hidden_size]: [usize; 2],
     router: &[f32],
     experts: usize,
     top_k: usize,
@@ -150,7 +166,7 @@ pub(crate) fn moe_route_golden(
         let mut logits = vec![0.0f32; experts];
         for (expert, logit) in logits.iter_mut().enumerate() {
             let weight = &router[expert * hidden_size..(expert + 1) * hidden_size];
-            *logit = dot_f64(row, weight) as f32;
+            *logit = dot_f32(row, weight);
         }
         let max_logit = logits
             .iter()
@@ -160,7 +176,7 @@ pub(crate) fn moe_route_golden(
             .map(|&value| (f64::from(value) - max_logit).exp())
             .collect();
         let sum: f64 = exps.iter().sum();
-        let probabilities: Vec<f32> = exps.iter().map(|&value| (value / sum) as f32).collect();
+        let probabilities: Vec<f32> = exps.iter().map(|&value| round_f32(value / sum)).collect();
         let mut order: Vec<usize> = (0..experts).collect();
         order.sort_by(|&left, &right| {
             let ordering = match probabilities[right].partial_cmp(&probabilities[left]) {
@@ -177,7 +193,7 @@ pub(crate) fn moe_route_golden(
         if norm_topk {
             let sum: f64 = selected.iter().map(|&(_, p)| f64::from(p)).sum();
             for (_, probability) in &mut selected {
-                *probability = (f64::from(*probability) / sum) as f32;
+                *probability = round_f32(f64::from(*probability) / sum);
             }
         }
         for (expert, probability) in selected {
@@ -206,14 +222,14 @@ fn expert_output(
         let gate_row = &gate_up[index * hidden_size..(index + 1) * hidden_size];
         let up_start = (index + intermediate) * hidden_size;
         let up_row = &gate_up[up_start..up_start + hidden_size];
-        let gate = dot_f64(gate_row, input) as f32;
-        let up = dot_f64(up_row, input) as f32;
+        let gate = dot_f32(gate_row, input);
+        let up = dot_f32(up_row, input);
         mid[index] = silu_f32(gate) * up;
     }
     let mut out = vec![0.0f32; hidden_size];
     for (output, value) in out.iter_mut().enumerate() {
         let down_row = &down[output * intermediate..(output + 1) * intermediate];
-        *value = dot_f64(down_row, &mid) as f32;
+        *value = dot_f32(down_row, &mid);
     }
     Ok(out)
 }
@@ -225,22 +241,25 @@ pub(crate) struct SharedGolden<'a> {
     pub(crate) intermediate: usize,
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Keep operation parameters in backend contract order"
-)]
 pub(crate) fn moe_forward_cached_golden(
     hidden: &[f32],
     tokens: usize,
     hidden_size: usize,
-    intermediate: usize,
-    top_k: usize,
-    selected_idx: &[u32],
-    selected_prob: &[f32],
-    expert_slots: &[u32],
-    slots: &[Option<(&[f32], &[f32])>],
-    shared: Option<&SharedGolden<'_>>,
+    experts: CachedExperts<'_>,
+    routing: CachedRouting<'_>,
 ) -> Result<Vec<f64>, String> {
+    let CachedRouting {
+        selected_idx,
+        selected_prob,
+        expert_slots,
+        top_k,
+    } = routing;
+    let CachedExperts {
+        intermediate,
+        slots,
+        shared,
+    } = experts;
+
     if hidden.len() != tokens * hidden_size
         || selected_idx.len() != tokens * top_k
         || selected_prob.len() != tokens * top_k
@@ -287,7 +306,7 @@ pub(crate) fn moe_forward_cached_golden(
                     if weight.len() < hidden_size {
                         return Err(String::from("shared gate weight is too short"));
                     }
-                    sigmoid_f32(dot_f64(&weight[..hidden_size], input) as f32)
+                    sigmoid_f32(dot_f32(&weight[..hidden_size], input))
                 }
                 None => 1.0f32,
             };
@@ -329,13 +348,13 @@ mod tests {
         let router = [
             0.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
         ];
-        let plain = moe_route_golden(&hidden, 1, 4, &router, 3, 2, false).expect("plain route");
+        let plain = moe_route_golden(&hidden, [1, 4], &router, 3, 2, false).expect("plain route");
         assert_eq!(plain.indices, vec![0, 1]);
         for probability in &plain.probs {
             assert!((probability - 1.0 / 3.0).abs() < 1e-6);
         }
         let normalized =
-            moe_route_golden(&hidden, 1, 4, &router, 3, 2, true).expect("normalized route");
+            moe_route_golden(&hidden, [1, 4], &router, 3, 2, true).expect("normalized route");
         assert_eq!(normalized.indices, vec![0, 1]);
         for probability in &normalized.probs {
             assert!((probability - 0.5).abs() < 1e-6);
@@ -352,13 +371,17 @@ mod tests {
             &hidden,
             1,
             2,
-            1,
-            1,
-            &[0],
-            &[1.0],
-            &[u32::MAX, 0],
-            &slots,
-            None,
+            CachedExperts {
+                intermediate: 1,
+                slots: &slots,
+                shared: None,
+            },
+            CachedRouting {
+                selected_idx: &[0],
+                selected_prob: &[1.0],
+                expert_slots: &[u32::MAX, 0],
+                top_k: 1,
+            },
         )
         .expect("missing slot skip");
         assert_eq!(out, vec![0.0, 0.0]);
@@ -373,13 +396,17 @@ mod tests {
             &hidden,
             1,
             2,
-            1,
-            1,
-            &[0],
-            &[1.0],
-            &[u32::MAX, 0],
-            &slots,
-            Some(&shared),
+            CachedExperts {
+                intermediate: 1,
+                slots: &slots,
+                shared: Some(&shared),
+            },
+            CachedRouting {
+                selected_idx: &[0],
+                selected_prob: &[1.0],
+                expert_slots: &[u32::MAX, 0],
+                top_k: 1,
+            },
         )
         .expect("shared expert only");
         let expected = expert_output(&hidden, &gate_up, &down, 2, 1).expect("expert");

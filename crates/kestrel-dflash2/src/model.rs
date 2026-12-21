@@ -194,27 +194,7 @@ impl DraftModel {
     ) -> Result<(DraftBlockOutput, ForwardTrace), DraftError> {
         let hidden_size = self.config.hidden_size;
         let rows = self.config.block_size;
-        if input.block_positions.len() != rows {
-            return Err(DraftError::Shape(format!(
-                "block_positions length {} must equal block_size {rows}",
-                input.block_positions.len()
-            )));
-        }
-        if input.block_embeddings.len() != rows * hidden_size {
-            return Err(DraftError::Shape(format!(
-                "block_embeddings length {} must equal block_size {rows} * hidden_size {hidden_size}",
-                input.block_embeddings.len()
-            )));
-        }
-        let context = match &input.context {
-            DraftContextInput::Taps(taps) => {
-                self.project_context_taps(taps, input.context_positions.len())?
-            }
-            DraftContextInput::Projected(projected) => {
-                self.analyze_projected_context(projected, input.context_positions.len())?
-            }
-        };
-
+        let context = self.prepare_context(input)?;
         let conv_dims = ConvDims::from_config(&self.config);
         let eps = self.config.rms_norm_eps;
         let intermediate = self.config.intermediate_size;
@@ -327,6 +307,31 @@ impl DraftModel {
             layer0_attention,
         };
         Ok((output, trace))
+    }
+
+    fn prepare_context(&self, input: &DraftBlockInput<'_>) -> Result<ProjectedContext, DraftError> {
+        let hidden_size = self.config.hidden_size;
+        let rows = self.config.block_size;
+        if input.block_positions.len() != rows {
+            return Err(DraftError::Shape(format!(
+                "block_positions length {} must equal block_size {rows}",
+                input.block_positions.len()
+            )));
+        }
+        if input.block_embeddings.len() != rows * hidden_size {
+            return Err(DraftError::Shape(format!(
+                "block_embeddings length {} must equal block_size {rows} * hidden_size {hidden_size}",
+                input.block_embeddings.len()
+            )));
+        }
+        match &input.context {
+            DraftContextInput::Taps(taps) => {
+                self.project_context_taps(taps, input.context_positions.len())
+            }
+            DraftContextInput::Projected(projected) => {
+                self.analyze_projected_context(projected, input.context_positions.len())
+            }
+        }
     }
 
     fn project_context_taps(

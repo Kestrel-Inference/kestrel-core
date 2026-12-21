@@ -23,6 +23,16 @@ use crate::harness::{
 };
 use kestrel_model_qwen4_ext::Qwen4Ops;
 
+#[derive(Clone, Copy)]
+struct QuantFixture<'a> {
+    dtype: u32,
+    shape: &'a [u64],
+    data: &'a [u8],
+    schema: Option<KestrelQuantSchema>,
+    scales: Option<&'a [u8]>,
+    zero_points: Option<&'a [u8]>,
+}
+
 const W4_SHAPE: [u64; 2] = [2, 64];
 const W4_DATA: [u8; 64] = [
     0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF,
@@ -124,7 +134,7 @@ fn prepare_block_scaled(
         &W4_SHAPE,
         data,
         scales,
-        golden_quant::INT4_GROUP_SIZE as u32,
+        u32::try_from(golden_quant::INT4_GROUP_SIZE).map_err(|_| "INT4 group exceeds u32")?,
     )
     .map_err(|error| format!("WeightView::host_block_scaled_int4 failed: {error}"))?;
     ctx.prepare_weight(&view)
@@ -444,7 +454,7 @@ fn verify_device_weight_sources(
         let scale_buffer = upload_bytes(ctx, stream, &W4_SCALE_BYTES)?;
         let view = WeightView::quantized(
             KESTREL_QUANT_BLOCK_SCALED,
-            golden_quant::INT4_GROUP_SIZE as u32,
+            u32::try_from(golden_quant::INT4_GROUP_SIZE).map_err(|_| "INT4 group exceeds u32")?,
             &W4_SHAPE,
             WeightDataSource::Device {
                 buffer: &data_buffer,
@@ -498,55 +508,156 @@ fn quant_schema(kind: u32, storage_dtype: u32, group_size: u32) -> KestrelQuantS
     }
 }
 
-fn try_prepare_custom(
-    ctx: &Context,
-    dtype: u32,
-    shape: &[u64],
-    data: &[u8],
-    schema: Option<KestrelQuantSchema>,
-    scales: Option<&[u8]>,
-    zero_points: Option<&[u8]>,
-) -> Result<(), BackendError> {
-    let mut view = WeightView::host(dtype, shape, data)?;
-    if let Some(schema) = schema {
-        view = view.with_quant(schema)?;
+impl QuantFixture<'_> {
+    fn prepare(self, ctx: &Context) -> Result<(), BackendError> {
+        let QuantFixture {
+            dtype,
+            shape,
+            data,
+            schema,
+            scales,
+            zero_points,
+        } = self;
+
+        let mut view = WeightView::host(dtype, shape, data)?;
+        if let Some(schema) = schema {
+            view = view.with_quant(schema)?;
+        }
+        if let Some(scales) = scales {
+            view = view.with_scales(WeightDataSource::Host(scales))?;
+        }
+        if let Some(zero_points) = zero_points {
+            view = view.with_zero_points(WeightDataSource::Host(zero_points))?;
+        }
+        ctx.prepare_weight(&view).map(|_| ())
     }
-    if let Some(scales) = scales {
-        view = view.with_scales(WeightDataSource::Host(scales))?;
-    }
-    if let Some(zero_points) = zero_points {
-        view = view.with_zero_points(WeightDataSource::Host(zero_points))?;
-    }
-    ctx.prepare_weight(&view).map(|_| ())
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Keep operation parameters in backend contract order"
-)]
 fn expect_rejected_custom(
     label: &str,
     ctx: &Context,
-    dtype: u32,
-    shape: &[u64],
-    data: &[u8],
-    schema: Option<KestrelQuantSchema>,
-    scales: Option<&[u8]>,
-    zero_points: Option<&[u8]>,
+    fixture: QuantFixture<'_>,
 ) -> Result<(), String> {
-    expect_invalid_or_unsupported_status(label, || {
-        try_prepare_custom(ctx, dtype, shape, data, schema, scales, zero_points)
-    })
+    expect_invalid_or_unsupported_status(label, || fixture.prepare(ctx))
 }
 
 fn verify_invalid_quantized_views(ctx: &Context) -> Result<(), String> {
     let per_data = [0u8; 12];
     let per_scales = [0u8; 6];
-    let long_scales = [0u8; 8];
-    let zero_points = [0u8; 1];
     let per = quant_schema(KESTREL_QUANT_PER_CHANNEL, KESTREL_DTYPE_INT8, 0);
     let shape = [3u64, 4];
+    let valid = QuantFixture {
+        dtype: KESTREL_DTYPE_INT8,
+        shape: &shape,
+        data: &per_data,
+        schema: Some(per),
+        scales: Some(&per_scales),
+        zero_points: None,
+    };
 
+    verify_packed_lengths()?;
+    expect_rejected_custom(
+        "quantized kind PER_TENSOR",
+        ctx,
+        QuantFixture {
+            schema: Some(quant_schema(
+                KESTREL_QUANT_PER_TENSOR,
+                KESTREL_DTYPE_INT8,
+                0,
+            )),
+
+            ..valid
+        },
+    )?;
+    expect_rejected_custom(
+        "quantized kind PER_GROUP",
+        ctx,
+        QuantFixture {
+            schema: Some(quant_schema(KESTREL_QUANT_PER_GROUP, KESTREL_DTYPE_INT8, 0)),
+
+            ..valid
+        },
+    )?;
+    expect_rejected_custom(
+        "quantized per_channel group_size=32",
+        ctx,
+        QuantFixture {
+            schema: Some(quant_schema(
+                KESTREL_QUANT_PER_CHANNEL,
+                KESTREL_DTYPE_INT8,
+                32,
+            )),
+
+            ..valid
+        },
+    )?;
+    expect_rejected_custom(
+        "quantized storage_dtype F32",
+        ctx,
+        QuantFixture {
+            schema: Some(quant_schema(
+                KESTREL_QUANT_PER_CHANNEL,
+                KESTREL_DTYPE_F32,
+                0,
+            )),
+
+            ..valid
+        },
+    )?;
+    expect_rejected_custom(
+        "quantized scale_dtype F32",
+        ctx,
+        QuantFixture {
+            schema: Some(KestrelQuantSchema {
+                scale_dtype: KESTREL_DTYPE_F32,
+                ..per
+            }),
+
+            ..valid
+        },
+    )?;
+    expect_rejected_custom(
+        "quantized zero_point_dtype UINT8",
+        ctx,
+        QuantFixture {
+            schema: Some(KestrelQuantSchema {
+                zero_point_dtype: KESTREL_DTYPE_UINT8,
+                ..per
+            }),
+
+            ..valid
+        },
+    )?;
+    expect_rejected_custom(
+        "quantized asymmetric flags",
+        ctx,
+        QuantFixture {
+            schema: Some(KestrelQuantSchema {
+                flags: KESTREL_QUANT_FLAG_ASYMMETRIC,
+                ..per
+            }),
+
+            ..valid
+        },
+    )?;
+    expect_rejected_custom(
+        "quantized reserved0=1",
+        ctx,
+        QuantFixture {
+            schema: Some(KestrelQuantSchema {
+                reserved0: 1,
+                ..per
+            }),
+
+            ..valid
+        },
+    )?;
+    let long_scales = [0u8; 8];
+    let zero_points = [0u8; 1];
+    verify_quantized_buffers(ctx, valid, &per_scales, &long_scales, &zero_points)
+}
+
+fn verify_packed_lengths() -> Result<(), String> {
     expect_client_invalid_argument(
         "host_block_scaled_int4 group_size=16",
         WeightView::host_block_scaled_int4(&W4_SHAPE, &W4_DATA, &W4_SCALE_BYTES, 16).map(|_| ()),
@@ -557,7 +668,7 @@ fn verify_invalid_quantized_views(ctx: &Context) -> Result<(), String> {
             &W4_SHAPE,
             &W4_DATA[..63],
             &W4_SCALE_BYTES,
-            golden_quant::INT4_GROUP_SIZE as u32,
+            u32::try_from(golden_quant::INT4_GROUP_SIZE).map_err(|_| "INT4 group exceeds u32")?,
         )
         .map(|_| ()),
     )?;
@@ -566,173 +677,72 @@ fn verify_invalid_quantized_views(ctx: &Context) -> Result<(), String> {
         WeightView::host_per_channel_int8(&W8_SHAPE, &W8_DATA, &W8_SCALE_BYTES[..5]).map(|_| ()),
     )?;
 
-    expect_rejected_custom(
-        "quantized kind PER_TENSOR",
-        ctx,
-        KESTREL_DTYPE_INT8,
-        &shape,
-        &per_data,
-        Some(quant_schema(
-            KESTREL_QUANT_PER_TENSOR,
-            KESTREL_DTYPE_INT8,
-            0,
-        )),
-        Some(&per_scales),
-        None,
-    )?;
-    expect_rejected_custom(
-        "quantized kind PER_GROUP",
-        ctx,
-        KESTREL_DTYPE_INT8,
-        &shape,
-        &per_data,
-        Some(quant_schema(KESTREL_QUANT_PER_GROUP, KESTREL_DTYPE_INT8, 0)),
-        Some(&per_scales),
-        None,
-    )?;
-    expect_rejected_custom(
-        "quantized per_channel group_size=32",
-        ctx,
-        KESTREL_DTYPE_INT8,
-        &shape,
-        &per_data,
-        Some(quant_schema(
-            KESTREL_QUANT_PER_CHANNEL,
-            KESTREL_DTYPE_INT8,
-            32,
-        )),
-        Some(&per_scales),
-        None,
-    )?;
-    expect_rejected_custom(
-        "quantized storage_dtype F32",
-        ctx,
-        KESTREL_DTYPE_INT8,
-        &shape,
-        &per_data,
-        Some(quant_schema(
-            KESTREL_QUANT_PER_CHANNEL,
-            KESTREL_DTYPE_F32,
-            0,
-        )),
-        Some(&per_scales),
-        None,
-    )?;
-    expect_rejected_custom(
-        "quantized scale_dtype F32",
-        ctx,
-        KESTREL_DTYPE_INT8,
-        &shape,
-        &per_data,
-        Some(KestrelQuantSchema {
-            scale_dtype: KESTREL_DTYPE_F32,
-            ..per
-        }),
-        Some(&per_scales),
-        None,
-    )?;
-    expect_rejected_custom(
-        "quantized zero_point_dtype UINT8",
-        ctx,
-        KESTREL_DTYPE_INT8,
-        &shape,
-        &per_data,
-        Some(KestrelQuantSchema {
-            zero_point_dtype: KESTREL_DTYPE_UINT8,
-            ..per
-        }),
-        Some(&per_scales),
-        None,
-    )?;
-    expect_rejected_custom(
-        "quantized asymmetric flags",
-        ctx,
-        KESTREL_DTYPE_INT8,
-        &shape,
-        &per_data,
-        Some(KestrelQuantSchema {
-            flags: KESTREL_QUANT_FLAG_ASYMMETRIC,
-            ..per
-        }),
-        Some(&per_scales),
-        None,
-    )?;
-    expect_rejected_custom(
-        "quantized reserved0=1",
-        ctx,
-        KESTREL_DTYPE_INT8,
-        &shape,
-        &per_data,
-        Some(KestrelQuantSchema {
-            reserved0: 1,
-            ..per
-        }),
-        Some(&per_scales),
-        None,
-    )?;
+    Ok(())
+}
+
+fn verify_quantized_buffers(
+    ctx: &Context,
+    valid: QuantFixture<'_>,
+    per_scales: &[u8],
+    long_scales: &[u8],
+    zero_points: &[u8],
+) -> Result<(), String> {
     expect_rejected_custom(
         "quantized view dtype UINT8",
         ctx,
-        KESTREL_DTYPE_UINT8,
-        &shape,
-        &per_data,
-        Some(per),
-        Some(&per_scales),
-        None,
+        QuantFixture {
+            dtype: KESTREL_DTYPE_UINT8,
+
+            ..valid
+        },
     )?;
     expect_rejected_custom(
         "quantized missing scales",
         ctx,
-        KESTREL_DTYPE_INT8,
-        &shape,
-        &per_data,
-        Some(per),
-        None,
-        None,
+        QuantFixture {
+            scales: None,
+
+            ..valid
+        },
     )?;
     expect_rejected_custom(
         "quantized short scales",
         ctx,
-        KESTREL_DTYPE_INT8,
-        &shape,
-        &per_data,
-        Some(per),
-        Some(&per_scales[..4]),
-        None,
+        QuantFixture {
+            scales: Some(&per_scales[..4]),
+
+            ..valid
+        },
     )?;
     expect_rejected_custom(
         "quantized long scales",
         ctx,
-        KESTREL_DTYPE_INT8,
-        &shape,
-        &per_data,
-        Some(per),
-        Some(&long_scales),
-        None,
+        QuantFixture {
+            scales: Some(long_scales),
+
+            ..valid
+        },
     )?;
     expect_rejected_custom(
         "quantized zero_points present",
         ctx,
-        KESTREL_DTYPE_INT8,
-        &shape,
-        &per_data,
-        Some(per),
-        Some(&per_scales),
-        Some(&zero_points),
+        QuantFixture {
+            zero_points: Some(zero_points),
+            ..valid
+        },
     )?;
     expect_rejected_custom(
         "block_scaled schema on INT8 host view",
         ctx,
-        KESTREL_DTYPE_INT8,
-        &shape,
-        &per_data,
-        Some(quant_schema(
-            KESTREL_QUANT_BLOCK_SCALED,
-            KESTREL_DTYPE_INT4,
-            32,
-        )),
-        Some(&per_scales),
-        None,
+        QuantFixture {
+            schema: Some(quant_schema(
+                KESTREL_QUANT_BLOCK_SCALED,
+                KESTREL_DTYPE_INT4,
+                32,
+            )),
+
+            ..valid
+        },
     )?;
     Ok(())
 }

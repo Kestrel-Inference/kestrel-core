@@ -153,13 +153,13 @@ pub fn argmax_token(logits: &[f32]) -> u32 {
     let mut best_index = 0u32;
     let mut best_value = f32::NEG_INFINITY;
     let mut found = false;
-    for (index, &value) in logits.iter().enumerate() {
+    for (index, &value) in (0..=u32::MAX).zip(logits) {
         if value.is_nan() {
             continue;
         }
         if !found || value > best_value {
             best_value = value;
-            best_index = index as u32;
+            best_index = index;
             found = true;
         }
     }
@@ -205,7 +205,7 @@ pub fn target_distribution(
     let mut indices = Vec::with_capacity(vocab);
     let mut probabilities = vec![0.0f64; vocab];
     let mut sum = 0.0f64;
-    for (index, &logit) in logits.iter().enumerate() {
+    for (index, &logit) in (0..=u32::MAX).zip(logits) {
         if logit.is_nan() {
             continue;
         }
@@ -219,7 +219,7 @@ pub fn target_distribution(
             ((value - max_logit) / temperature).exp()
         };
         if is_max || weight >= min_p {
-            probabilities[index] = weight;
+            probabilities[index as usize] = weight;
             sum += weight;
             indices.push(index);
         }
@@ -228,38 +228,49 @@ pub fn target_distribution(
         return TokenDistribution::delta(0);
     }
     for &index in &indices {
-        probabilities[index] /= sum;
+        probabilities[index as usize] /= sum;
     }
     indices.sort_unstable_by(|&left, &right| {
-        probabilities[right]
-            .total_cmp(&probabilities[left])
+        probabilities[right as usize]
+            .total_cmp(&probabilities[left as usize])
             .then_with(|| left.cmp(&right))
     });
+    truncate_distribution(indices, probabilities, sampling)
+}
+
+fn truncate_distribution(
+    mut indices: Vec<u32>,
+    probabilities: Vec<f64>,
+    sampling: &SamplingParams,
+) -> TokenDistribution {
     let limit = if sampling.top_k == 0 {
         indices.len()
     } else {
         (sampling.top_k as usize).min(indices.len())
     };
     indices.truncate(limit);
-    let kept_sum: f64 = indices.iter().map(|&index| probabilities[index]).sum();
+    let kept_sum: f64 = indices
+        .iter()
+        .map(|&index| probabilities[index as usize])
+        .sum();
     if !kept_sum.is_finite() || kept_sum <= 0.0 {
-        return TokenDistribution::delta(indices[0] as u32);
+        return TokenDistribution::delta(indices[0]);
     }
     let mut keep_count = indices.len();
     if sampling.top_p < 1.0 {
         let mut cumulative = 0.0f64;
         let mut boundary = None;
         for (position, &index) in indices.iter().enumerate() {
-            cumulative += probabilities[index] / kept_sum;
+            cumulative += probabilities[index as usize] / kept_sum;
             if cumulative >= sampling.top_p as f64 {
-                boundary = Some(probabilities[index]);
+                boundary = Some(probabilities[index as usize]);
                 keep_count = position + 1;
                 break;
             }
         }
         if let Some(boundary_probability) = boundary {
             while keep_count < indices.len()
-                && probabilities[indices[keep_count]] >= boundary_probability
+                && probabilities[indices[keep_count] as usize] >= boundary_probability
             {
                 keep_count += 1;
             }
@@ -269,18 +280,18 @@ pub fn target_distribution(
     }
     let total_kept: f64 = indices[..keep_count]
         .iter()
-        .map(|&index| probabilities[index])
+        .map(|&index| probabilities[index as usize])
         .sum();
     if !total_kept.is_finite() || total_kept <= 0.0 {
-        return TokenDistribution::delta(indices[0] as u32);
+        return TokenDistribution::delta(indices[0]);
     }
     let mut entries: Vec<(u32, f64)> = indices[..keep_count]
         .iter()
-        .filter(|&&index| probabilities[index] > 0.0)
-        .map(|&index| (index as u32, probabilities[index] / total_kept))
+        .filter(|&&index| probabilities[index as usize] > 0.0)
+        .map(|&index| (index, probabilities[index as usize] / total_kept))
         .collect();
     if entries.is_empty() {
-        return TokenDistribution::delta(indices[0] as u32);
+        return TokenDistribution::delta(indices[0]);
     }
     entries.sort_unstable_by_key(|&(id, _)| id);
     TokenDistribution {
@@ -418,7 +429,7 @@ pub struct SpeculativeVerifyOutcome {
 /// length and the correction/bonus token that follows it.
 #[allow(
     clippy::too_many_arguments,
-    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    reason = "Verification aligns target rows with draft candidates and per-request sampling state"
 )]
 pub fn verify_speculative_rows(
     logits_rows: &[f32],

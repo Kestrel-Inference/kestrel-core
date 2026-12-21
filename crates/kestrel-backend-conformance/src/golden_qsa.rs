@@ -99,16 +99,13 @@ pub(crate) fn qsa_indexer_golden(
     geometry: &IndexerGeometry,
     state: &mut IndexerState,
     inputs: &IndexerInputs<'_>,
-) -> Vec<i32> {
+) -> Result<Vec<i32>, String> {
     let tokens = inputs.q.len() / (geometry.num_heads * geometry.head_dim);
     let width = geometry.selected_width();
     let mut selected = vec![-1_i32; tokens * width];
     let d = geometry.head_dim;
     let nkv = geometry.kv_heads;
-    let nh = geometry.num_heads;
     let r = geometry.compress_ratio;
-    let group_size = nh / nkv;
-    let group_budget = geometry.budget / r;
     let mut token_start = 0usize;
     for seq in 0..inputs.seq_lens.len() {
         let slot = inputs.seq_slots[seq] as usize;
@@ -117,13 +114,10 @@ pub(crate) fn qsa_indexer_golden(
         let prior_total = seq_len - query_len;
         let prev_tail = prior_total % r;
         let mut work_tail = vec![0.0; r * nkv * d];
-        for member in 0..prev_tail {
-            for kvh in 0..nkv {
-                let src = ((slot * r + member) * nkv + kvh) * d;
-                let dst = (member * nkv + kvh) * d;
-                work_tail[dst..dst + d].copy_from_slice(&state.tail[src..src + d]);
-            }
-        }
+
+        let base = slot * r * nkv * d;
+        let prev = prev_tail * nkv * d;
+        work_tail[..prev].copy_from_slice(&state.tail[base..base + prev]);
         let mut tail_count = prev_tail;
         let mut group_start_pos = if prev_tail > 0 {
             state.tail_pos[slot] as usize
@@ -159,41 +153,15 @@ pub(crate) fn qsa_indexer_golden(
                 tail_count = 0;
             }
             let complete_groups = (rank + 1) / r;
-            let q_width = nh * d;
-            let q_token_base = token * q_width;
-            let mut scores = vec![0.0; complete_groups];
-            let inv_sqrt_d = 1.0 / (d as f64).sqrt();
-            for (group, score_slot) in scores.iter_mut().enumerate() {
-                let pooled_base = ((slot * geometry.max_groups + group) * nkv) * d;
-                let mut sum = 0.0;
-                for head in 0..nh {
-                    let kvh = head / group_size;
-                    let q_head = q_token_base + head * d;
-                    let k_head = pooled_base + kvh * d;
-                    let mut dot = 0.0;
-                    for dim in 0..d {
-                        dot += f64::from(inputs.q[q_head + dim]) * state.pooled[k_head + dim];
-                    }
-                    if dot > 0.0 {
-                        sum += dot;
-                    }
-                }
-                *score_slot = sum * inv_sqrt_d;
-            }
-            let mut order: Vec<usize> = (0..complete_groups).collect();
-            order.sort_by(|&left, &right| {
-                scores[right]
-                    .total_cmp(&scores[left])
-                    .then_with(|| left.cmp(&right))
-            });
-            order.truncate(group_budget.min(complete_groups));
+            let order = rank_groups(geometry, state, inputs, slot, token, complete_groups);
             let row = token * width;
             let row_slice = &mut selected[row..row + width];
             let mut position = 0usize;
             for group in order {
                 for member in 0..r {
                     if position < geometry.budget {
-                        row_slice[position] = (group * r + member) as i32;
+                        row_slice[position] = i32::try_from(group * r + member)
+                            .map_err(|_| "QSA pooled index exceeds i32")?;
                     }
                     position += 1;
                 }
@@ -204,22 +172,15 @@ pub(crate) fn qsa_indexer_golden(
                 let target = geometry.budget + offset;
                 let tail_rank = tail_base + offset;
                 if target < width && tail_rank < current_count {
-                    row_slice[target] = tail_rank as i32;
+                    row_slice[target] =
+                        i32::try_from(tail_rank).map_err(|_| "QSA tail index exceeds i32")?;
                 }
             }
         }
         if query_len > 0 {
-            for member in 0..r {
-                for kvh in 0..nkv {
-                    let dst = ((slot * r + member) * nkv + kvh) * d;
-                    if member < tail_count {
-                        let src = (member * nkv + kvh) * d;
-                        state.tail[dst..dst + d].copy_from_slice(&work_tail[src..src + d]);
-                    } else {
-                        state.tail[dst..dst + d].fill(0.0);
-                    }
-                }
-            }
+            let used = tail_count * nkv * d;
+            state.tail[base..base + used].copy_from_slice(&work_tail[..used]);
+            state.tail[base + used..base + r * nkv * d].fill(0.0);
             state.tail_pos[slot] = if tail_count > 0 {
                 crate::harness::fixture_dim(group_start_pos)
             } else {
@@ -228,7 +189,52 @@ pub(crate) fn qsa_indexer_golden(
         }
         token_start += query_len;
     }
-    selected
+    Ok(selected)
+}
+
+fn rank_groups(
+    geometry: &IndexerGeometry,
+    state: &IndexerState,
+    inputs: &IndexerInputs<'_>,
+    slot: usize,
+    token: usize,
+    complete_groups: usize,
+) -> Vec<usize> {
+    let d = geometry.head_dim;
+    let nkv = geometry.kv_heads;
+    let nh = geometry.num_heads;
+    let r = geometry.compress_ratio;
+    let group_size = nh / nkv;
+    let group_budget = geometry.budget / r;
+    let q_width = nh * d;
+    let q_token_base = token * q_width;
+    let mut scores = vec![0.0; complete_groups];
+    let inv_sqrt_d = 1.0 / (d as f64).sqrt();
+    for (group, score_slot) in scores.iter_mut().enumerate() {
+        let pooled_base = ((slot * geometry.max_groups + group) * nkv) * d;
+        let mut sum = 0.0;
+        for head in 0..nh {
+            let kvh = head / group_size;
+            let q_head = q_token_base + head * d;
+            let k_head = pooled_base + kvh * d;
+            let mut dot = 0.0;
+            for dim in 0..d {
+                dot += f64::from(inputs.q[q_head + dim]) * state.pooled[k_head + dim];
+            }
+            if dot > 0.0 {
+                sum += dot;
+            }
+        }
+        *score_slot = sum * inv_sqrt_d;
+    }
+    let mut order: Vec<usize> = (0..complete_groups).collect();
+    order.sort_by(|&left, &right| {
+        scores[right]
+            .total_cmp(&scores[left])
+            .then_with(|| left.cmp(&right))
+    });
+    order.truncate(group_budget.min(complete_groups));
+    order
 }
 
 pub(crate) struct AttentionGeometry {
@@ -269,12 +275,11 @@ pub(crate) fn qsa_attention_golden(
         for _ in 0..query_len {
             let row = token * inputs.selected_width;
             let entries = &inputs.selected[row..row + inputs.selected_width];
-            let mut positions = Vec::new();
-            for &entry in entries {
-                if entry >= 0 && (entry as usize) < seq_len {
-                    positions.push(entry as usize);
-                }
-            }
+            let positions: Vec<_> = entries
+                .iter()
+                .filter_map(|&x| usize::try_from(x).ok())
+                .filter(|&p| p < seq_len)
+                .collect();
             if positions.is_empty() {
                 token += 1;
                 continue;
@@ -296,30 +301,7 @@ pub(crate) fn qsa_attention_golden(
                     }
                     scores.push(dot * inputs.scale);
                 }
-                let max_score = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                let mut weights = vec![0.0; scores.len()];
-                let mut sum = 0.0;
-                if max_score == f64::INFINITY {
-                    for (index, &score) in scores.iter().enumerate() {
-                        if score == f64::INFINITY {
-                            weights[index] = 1.0;
-                            sum += 1.0;
-                        }
-                    }
-                } else if max_score == f64::NEG_INFINITY {
-                    weights.fill(1.0);
-                    sum = scores.len() as f64;
-                } else {
-                    for (index, &score) in scores.iter().enumerate() {
-                        let weight = (score - max_score).exp();
-                        weights[index] = weight;
-                        sum += weight;
-                    }
-                    if !(sum > 0.0 && sum.is_finite()) {
-                        weights.fill(1.0);
-                        sum = scores.len() as f64;
-                    }
-                }
+                let (weights, sum) = attention_weights(&scores);
                 let mut accum = vec![0.0; d];
                 for (index, &position) in positions.iter().enumerate() {
                     let weight = weights[index] / sum;
@@ -341,4 +323,33 @@ pub(crate) fn qsa_attention_golden(
         }
     }
     out
+}
+
+fn attention_weights(scores: &[f64]) -> (Vec<f64>, f64) {
+    let max_score = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let mut weights = vec![0.0; scores.len()];
+    let mut sum = 0.0;
+    if max_score == f64::INFINITY {
+        for (index, &score) in scores.iter().enumerate() {
+            if score == f64::INFINITY {
+                weights[index] = 1.0;
+                sum += 1.0;
+            }
+        }
+    } else if max_score == f64::NEG_INFINITY {
+        weights.fill(1.0);
+        sum = scores.len() as f64;
+    } else {
+        for (index, &score) in scores.iter().enumerate() {
+            let weight = (score - max_score).exp();
+            weights[index] = weight;
+            sum += weight;
+        }
+        if !(sum > 0.0 && sum.is_finite()) {
+            weights.fill(1.0);
+            sum = scores.len() as f64;
+        }
+    }
+
+    (weights, sum)
 }

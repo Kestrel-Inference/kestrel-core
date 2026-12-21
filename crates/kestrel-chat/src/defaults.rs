@@ -24,6 +24,11 @@ pub struct GenerationDefaults {
     pub min_p: Option<f32>,
 }
 
+fn sampling_value(raw: f64) -> Option<f32> {
+    let rounded = raw as f32;
+    (rounded.is_finite() && (raw == 0.0 || rounded != 0.0)).then_some(rounded)
+}
+
 impl GenerationDefaults {
     pub fn load(model_dir: &Path) -> Self {
         let path = model_dir.join(GENERATION_CONFIG_FILE);
@@ -49,22 +54,23 @@ impl GenerationDefaults {
         let temperature = config
             .get(KEY_TEMPERATURE)
             .and_then(Value::as_f64)
-            .filter(|value| value.is_finite() && *value >= 0.0)
-            .map(|value| value as f32);
-        let top_p = config
-            .get(KEY_TOP_P)
-            .and_then(Value::as_f64)
-            .filter(|value| value.is_finite() && *value > 0.0 && *value <= 1.0)
-            .map(|value| value as f32);
+            .and_then(sampling_value)
+            .filter(|v| *v >= 0.0);
+        let probability = |key: &str| {
+            let value = config.get(key)?;
+            let raw = value.as_f64()?;
+            if raw > 0.0 && raw <= 1.0 {
+                sampling_value(raw)
+            } else {
+                None
+            }
+        };
+        let top_p = probability(KEY_TOP_P);
         let top_k = config
             .get(KEY_TOP_K)
             .and_then(Value::as_u64)
             .and_then(|value| u32::try_from(value).ok());
-        let min_p = config
-            .get(KEY_MIN_P)
-            .and_then(Value::as_f64)
-            .filter(|value| value.is_finite() && *value > 0.0 && *value <= 1.0)
-            .map(|value| value as f32);
+        let min_p = probability(KEY_MIN_P);
         Self {
             temperature,
             top_p,
@@ -141,6 +147,18 @@ mod tests {
         assert_eq!(defaults.top_p, None);
         assert_eq!(defaults.top_k, None);
         assert_eq!(defaults.min_p, None);
+    }
+
+    #[test]
+    fn rejects_defaults_outside_sampling_precision() {
+        let defaults = GenerationDefaults::from_json(&json!({
+            "temperature": 1e100, "min_p": 1e-100, "top_p": 1e-100,
+        }));
+        assert_eq!(defaults, GenerationDefaults::default());
+        assert_eq!(
+            GenerationDefaults::from_json(&json!({"temperature": 1e-100})).temperature,
+            None
+        );
     }
 
     #[test]

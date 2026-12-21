@@ -272,8 +272,6 @@ impl MetricsState {
     pub(crate) fn render_prometheus(&self, model: &str) -> String {
         let stats = self.snapshot();
         let telemetry = self.request_snapshot();
-        let prefix = self.prefix_snapshot();
-        let expert = self.expert_offload_snapshot();
         let model = escape_label_value(model);
         let accept_ratio = if stats.draft_proposed == 0 {
             0.0
@@ -348,8 +346,35 @@ impl MetricsState {
              kestrel_scheduler_queue_depth{{model=\"{model}\"}} {}\n\
              # HELP kestrel_scheduler_admission_deferred_total Cumulative requests deferred by scheduler admission limits.\n\
              # TYPE kestrel_scheduler_admission_deferred_total counter\n\
-             kestrel_scheduler_admission_deferred_total{{model=\"{model}\"}} {}\n\
-             # HELP kestrel_prefix_cache_hits_total Cumulative hybrid prefix-state cache hits.\n\
+             kestrel_scheduler_admission_deferred_total{{model=\"{model}\"}} {}\n",
+            stats.draft_proposed,
+            stats.draft_accepted,
+            stats.verified_tokens,
+            stats.delivered_tokens,
+            stats.trimmed_tokens,
+            stats.draft_rounds,
+            accept_ratio,
+            telemetry.requests_total,
+            telemetry.queue_wait_count,
+            queue_wait_sum,
+            queue_wait_max,
+            telemetry.itl_count,
+            itl_sum,
+            itl_max,
+            scheduler_lpm,
+            scheduler_fcfs,
+            scheduler_conservativeness,
+            scheduler_queue_depth,
+            scheduler_admission_deferred,
+        );
+        self.append_prefix_metrics(&mut body, &model);
+        self.append_offload_metrics(&mut body, &model);
+        body
+    }
+
+    fn append_prefix_metrics(&self, body: &mut String, model: &str) {
+        let prefix = self.prefix_snapshot();
+        body.push_str(&format!("# HELP kestrel_prefix_cache_hits_total Cumulative hybrid prefix-state cache hits.\n\
              # TYPE kestrel_prefix_cache_hits_total counter\n\
              kestrel_prefix_cache_hits_total{{model=\"{model}\"}} {}\n\
              # HELP kestrel_prefix_cache_misses_total Cumulative hybrid prefix-state cache misses.\n\
@@ -377,25 +402,6 @@ impl MetricsState {
              # HELP kestrel_prefix_cache_evictions_total Cumulative hybrid prefix-state checkpoint evictions.\n\
              # TYPE kestrel_prefix_cache_evictions_total counter\n\
              kestrel_prefix_cache_evictions_total{{model=\"{model}\"}} {}\n",
-            stats.draft_proposed,
-            stats.draft_accepted,
-            stats.verified_tokens,
-            stats.delivered_tokens,
-            stats.trimmed_tokens,
-            stats.draft_rounds,
-            accept_ratio,
-            telemetry.requests_total,
-            telemetry.queue_wait_count,
-            queue_wait_sum,
-            queue_wait_max,
-            telemetry.itl_count,
-            itl_sum,
-            itl_max,
-            scheduler_lpm,
-            scheduler_fcfs,
-            scheduler_conservativeness,
-            scheduler_queue_depth,
-            scheduler_admission_deferred,
             prefix.hits,
             prefix.misses,
             prefix.cached_blocks,
@@ -408,7 +414,11 @@ impl MetricsState {
             prefix.superseded,
             prefix.periodic_reserve,
             prefix.evictions,
-        );
+));
+    }
+
+    fn append_offload_metrics(&self, body: &mut String, model: &str) {
+        let expert = self.expert_offload_snapshot();
         if let Some(expert) = expert {
             body.push_str(&format!(
                 "# HELP kestrel_expert_cache_enabled Whether routed-expert host offload is active.\n\
@@ -480,7 +490,6 @@ impl MetricsState {
                 kv.page_reads, kv.page_writes, kv.cache_hits, kv.cache_misses, kv.evictions, kv.staged_tokens, kv.attention_calls, kv.quant_mode,
             ));
         }
-        body
     }
 }
 fn duration_nanos(duration: Duration) -> u64 {

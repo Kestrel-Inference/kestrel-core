@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::checks_expert_pool_util::{cached_with, prepare_dense, route_with};
+use crate::checks_expert_pool_util::prepare_dense;
 use crate::dtype::encode_u32;
 use crate::harness::{allocate, allocation_bytes, dense_view, is_unsupported_error, upload_bytes};
 use kestrel_backend::{Context, ExpertPoolLayout, HostQuantKind, Stream};
@@ -31,17 +31,18 @@ pub(super) fn probe_optional_expert_pool_ops(
     let hidden_buffer = allocate(ctx, allocation_bytes(&[0, 1], dtype)?)?;
     let indices_buffer = allocate(ctx, allocation_bytes(&[0, 1], KESTREL_DTYPE_UINT32)?)?;
     let probs_buffer = allocate(ctx, allocation_bytes(&[0, 1], KESTREL_DTYPE_F32)?)?;
-    match route_with(
-        ctx,
+    match ctx.moe_route(
         stream,
-        dense_view(&hidden_buffer, dtype, &[0, 1])?,
-        &router,
-        dense_view(&indices_buffer, KESTREL_DTYPE_UINT32, &[0, 1])?,
-        dense_view(&probs_buffer, KESTREL_DTYPE_F32, &[0, 1])?,
-        1,
-        1,
-        1,
-        false,
+        &kestrel_backend::MoeRouteArgs {
+            hidden: dense_view(&hidden_buffer, dtype, &[0, 1])?,
+            router_weight: &router,
+            selected_idx: dense_view(&indices_buffer, KESTREL_DTYPE_UINT32, &[0, 1])?,
+            selected_prob: dense_view(&probs_buffer, KESTREL_DTYPE_F32, &[0, 1])?,
+            num_experts: 1,
+            top_k: 1,
+            hidden_size: 1,
+            norm_topk_prob: false,
+        },
     ) {
         Ok(()) => {}
         Err(error) if is_unsupported_error(&error) => return Ok(false),
@@ -49,23 +50,24 @@ pub(super) fn probe_optional_expert_pool_ops(
     }
     let out_buffer = allocate(ctx, allocation_bytes(&[0, 1], dtype)?)?;
     let slots_buffer = upload_bytes(ctx, stream, &encode_u32(&[u32::MAX]))?;
-    match cached_with(
-        ctx,
+    match ctx.moe_forward_cached(
         stream,
-        dense_view(&hidden_buffer, dtype, &[0, 1])?,
-        dense_view(&out_buffer, dtype, &[0, 1])?,
-        dense_view(&indices_buffer, KESTREL_DTYPE_UINT32, &[0, 1])?,
-        dense_view(&probs_buffer, KESTREL_DTYPE_F32, &[0, 1])?,
-        dense_view(&slots_buffer, KESTREL_DTYPE_UINT32, &[1])?,
-        &pool,
-        None,
-        None,
-        None,
-        1,
-        1,
-        1,
-        1,
-        1,
+        &kestrel_backend::MoeForwardCachedArgs {
+            hidden: dense_view(&hidden_buffer, dtype, &[0, 1])?,
+            out: dense_view(&out_buffer, dtype, &[0, 1])?,
+            selected_idx: dense_view(&indices_buffer, KESTREL_DTYPE_UINT32, &[0, 1])?,
+            selected_prob: dense_view(&probs_buffer, KESTREL_DTYPE_F32, &[0, 1])?,
+            expert_slots: dense_view(&slots_buffer, KESTREL_DTYPE_UINT32, &[1])?,
+            pool: &pool,
+            shared_gate_up: None,
+            shared_down: None,
+            shared_gate_weight: None,
+            num_experts: 1,
+            top_k: 1,
+            moe_intermediate_size: 1,
+            shared_intermediate_size: 1,
+            hidden_size: 1,
+        },
     ) {
         Ok(()) => {}
         Err(error) if is_unsupported_error(&error) => return Ok(false),

@@ -4,11 +4,16 @@ use kestrel_backend::{Buffer, Context, Stream, TensorView};
 use kestrel_backend_abi::{KESTREL_DTYPE_F32, KESTREL_DTYPE_INT32, KESTREL_DTYPE_UINT32};
 
 use super::DraftRuntimeError as ModelError;
-use super::common::{
-    alloc_shape, backend_error, f32s_to_ne_bytes, rotary_cache_values, shape_bytes, to_u32, to_u64,
-    upload_bytes,
-};
+use super::common::{alloc_shape, backend_error, shape_bytes, to_u32, to_u64};
 use crate::DraftConfig;
+
+pub(super) struct DraftWindow {
+    pub(super) anchor_token_id: u32,
+    pub(super) mask_token_id: u32,
+    pub(super) anchor_position: usize,
+    pub(super) rows_total: usize,
+    pub(super) ring_size: usize,
+}
 
 pub(crate) const CONTEXT_CHUNK: usize = 64;
 const METADATA_ALIGN: u64 = 256;
@@ -166,7 +171,7 @@ pub(crate) struct DraftWorkspace {
     pub(crate) metadata: Buffer,
     pub(crate) metadata_layout: DraftMetadataLayout,
     pub(crate) metadata_host: Vec<u8>,
-    pub(crate) rope_cache: Buffer,
+    pub(super) rope_cache: super::rope::RopeCache,
 
     pub(crate) hidden_a: Buffer,
     pub(crate) hidden_b: Buffer,
@@ -235,14 +240,7 @@ pub(crate) fn allocate(
     let inter = intermediate as u64;
     let chunk_u64 = chunk as u64;
 
-    let rope_values = rotary_cache_values(
-        rope_max_positions,
-        config.head_dim,
-        f64::from(config.rope_theta),
-    )?;
-    let rope_bytes = f32s_to_ne_bytes(&rope_values);
-    let rope_cache = upload_bytes(ctx, stream, &rope_bytes)
-        .map_err(|_| ModelError::Backend("failed to upload dflash2 rope cache".to_string()))?;
+    let rope_cache = super::rope::RopeCache::new(ctx, stream, config, rope_max_positions)?;
     let ctx_dummy_q = alloc(&[chunk_u64, qd], elem_size)?;
     ctx.memset_bytes(stream, &ctx_dummy_q, 0, 0, ctx_dummy_q.len())
         .map_err(backend_error)?;
@@ -307,6 +305,11 @@ impl DraftWorkspace {
             KESTREL_DTYPE_UINT32,
             &[tokens],
         )
+    }
+
+    pub(crate) fn last_position(&self, rows: u64) -> Result<TensorView<'_>, ModelError> {
+        let offset = self.metadata_layout.positions_offset + (rows - 1) * METADATA_WORD_BYTES;
+        self.metadata_view(offset, KESTREL_DTYPE_UINT32, &[1])
     }
 
     pub(crate) fn slot_mapping_view(&self, tokens: u64) -> Result<TensorView<'_>, ModelError> {
@@ -417,21 +420,21 @@ impl DraftWorkspace {
             .map_err(backend_error)
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-    )]
     pub(crate) fn upload_block_metadata(
         &mut self,
         ctx: &Context,
         stream: &Stream,
-        anchor_token_id: u32,
-        mask_token_id: u32,
-        anchor_position: usize,
-        rows_total: usize,
-        ring_size: usize,
+        window: DraftWindow,
         uniforms: Option<&[f32]>,
     ) -> Result<(), ModelError> {
+        let DraftWindow {
+            anchor_token_id,
+            mask_token_id,
+            anchor_position,
+            rows_total,
+            ring_size,
+        } = window;
+
         let layout = self.metadata_layout;
         let meta_bytes = metadata_bytes(rows_total, layout.meta_bytes, "dflash2 block metadata")?;
         let uniform_bytes = match uniforms {

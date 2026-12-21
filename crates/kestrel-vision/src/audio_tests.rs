@@ -339,3 +339,11 @@ fn test_log_mel_rejects_empty_audio_and_invalid_configs() {
         assert!(extract_log_mel_spectrogram(&audio, &invalid).is_err());
     }
 }
+
+#[test]
+fn resampling_hits_integral_frame_without_mixing_the_next_sample() {
+    let out =
+        resample_mono_linear(320, 48_000, 44_100, |i| if i == 161 { 1.0 } else { 0.0 }).unwrap();
+    assert_eq!(out[147].to_bits(), 0);
+    assert!(out[148] > 0.9);
+}

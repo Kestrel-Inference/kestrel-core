@@ -310,10 +310,6 @@ impl Context {
         check_status("copy_d2h", status)
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "Keep operation parameters in backend contract order"
-    )]
     pub fn copy_d2d(
         &self,
         stream: &Stream,

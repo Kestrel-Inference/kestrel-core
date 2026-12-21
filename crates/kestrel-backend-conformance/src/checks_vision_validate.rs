@@ -22,6 +22,19 @@ pub(crate) fn verify_validation(
     stream: &Stream,
     dtype: u32,
 ) -> Result<(), String> {
+    verify_normalize(ops, ctx, stream, dtype)?;
+    verify_activations(ops, ctx, stream, dtype)?;
+    verify_attention(ops, ctx, stream, dtype)?;
+    verify_patch_indices(ops, ctx, stream, dtype)?;
+    Ok(())
+}
+
+fn verify_normalize(
+    ops: &VisionOps,
+    ctx: &Context,
+    stream: &Stream,
+    dtype: u32,
+) -> Result<(), String> {
     let bytes = vec![0u8; 24];
     let src_u8 = upload_bytes(ctx, stream, &bytes)?;
     let dst_float = allocate(ctx, allocation_bytes(&[1, 24], dtype)?)?;
@@ -69,6 +82,15 @@ pub(crate) fn verify_validation(
         ops.normalize_patchify(ctx, stream, &args)
     })?;
 
+    Ok(())
+}
+
+fn verify_activations(
+    ops: &VisionOps,
+    ctx: &Context,
+    stream: &Stream,
+    dtype: u32,
+) -> Result<(), String> {
     let ln_input = upload_f32(ctx, stream, &representable_values(1, 8), dtype)?;
     let ln_weight = upload_f32(ctx, stream, &representable_values(2, 4), dtype)?;
     let mismatch_dtype = if dtype == KESTREL_DTYPE_F16 {
@@ -128,6 +150,15 @@ pub(crate) fn verify_validation(
     };
     expect_unsupported_status("gelu non-float", || ops.gelu(ctx, stream, &args))?;
 
+    Ok(())
+}
+
+fn verify_attention(
+    ops: &VisionOps,
+    ctx: &Context,
+    stream: &Stream,
+    dtype: u32,
+) -> Result<(), String> {
     let rope_q = upload_f32(ctx, stream, &representable_values(5, 8), dtype)?;
     let rope_k = upload_f32(ctx, stream, &representable_values(6, 4), dtype)?;
     let rope_cos = upload_f32(ctx, stream, &[1.0f32; 2], KESTREL_DTYPE_F32)?;
@@ -196,6 +227,15 @@ pub(crate) fn verify_validation(
         ops.varlen_sdpa(ctx, stream, &args)
     })?;
 
+    Ok(())
+}
+
+fn verify_patch_indices(
+    ops: &VisionOps,
+    ctx: &Context,
+    stream: &Stream,
+    dtype: u32,
+) -> Result<(), String> {
     let merge_input = upload_f32(ctx, stream, &representable_values(10, 24), dtype)?;
     let merge_out = allocate(ctx, allocation_bytes(&[2, 12], dtype)?)?;
     let bad_grid = upload_bytes(ctx, stream, &encode_i32(&[3, 4]))?;

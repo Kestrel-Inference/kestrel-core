@@ -1,25 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::checks_embedding::{EmbeddingCheck, check_embedding};
 use crate::harness::fixture_dim;
 use kestrel_backend::{
     Context, ExpertPoolLayout, HostQuantKind, HostQuantMatrix, Plugin, PreparedWeight, Stream,
     WeightDataSource, WeightView,
 };
 use kestrel_backend_abi::{
-    KESTREL_DTYPE_F16, KESTREL_DTYPE_F32, KESTREL_DTYPE_INT8, KESTREL_DTYPE_UINT8,
-    KESTREL_DTYPE_UINT32, KESTREL_DTYPE_UNKNOWN, KESTREL_QUANT_FLAG_ASYMMETRIC,
-    KESTREL_QUANT_PER_TENSOR, KestrelQuantSchema,
+    KESTREL_DTYPE_F16, KESTREL_DTYPE_INT8, KESTREL_DTYPE_UINT8, KESTREL_DTYPE_UNKNOWN,
+    KESTREL_QUANT_FLAG_ASYMMETRIC, KESTREL_QUANT_PER_TENSOR, KestrelQuantSchema,
 };
 
-use crate::checks_expert_pool_util::cached_with;
-use crate::dtype::encode_u32;
+use crate::checks_expert_pool_util::{NativePoolCase, check_native_pool};
 use crate::golden::{self, GemmGolden};
-use crate::golden_expert_pool::{SharedGolden, dense_values, moe_forward_cached_golden};
+use crate::golden_expert_pool::SharedGolden;
 use crate::golden_native_quant::{self, REPRESENTATIVE_KINDS, kind_label};
 use crate::harness::{
     allocate, allocation_bytes, compare_close, dense_view, download_f32,
     expect_client_invalid_argument, expect_unsupported_status, open_session, representable_values,
-    run_for_dtypes, skipped_detail, sync, upload_bytes, upload_f32,
+    run_for_dtypes, skipped_detail, sync, upload_f32,
 };
 
 pub(crate) fn native_quant(plugin: &Plugin, dtypes: &[u32]) -> Result<String, String> {
@@ -132,56 +131,6 @@ fn check_gemm(
     compare_close(&actual, &expected, dtype, label)
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Keep operation parameters in backend contract order"
-)]
-fn check_embedding(
-    ctx: &Context,
-    stream: &Stream,
-    dtype: u32,
-    prepared: &PreparedWeight,
-    weight_values: &[f32],
-    tokens: &[u32],
-    vocab: usize,
-    hidden: usize,
-    label: &str,
-) -> Result<(), String> {
-    let token_buffer = upload_bytes(ctx, stream, &encode_u32(tokens))?;
-    let out_shape = [tokens.len() as u64, hidden as u64];
-    let out_buffer = allocate(ctx, allocation_bytes(&out_shape, dtype)?)?;
-    {
-        let token_view = dense_view(&token_buffer, KESTREL_DTYPE_UINT32, &[tokens.len() as u64])?;
-        let out_view = dense_view(&out_buffer, dtype, &out_shape)?;
-        ctx.embedding_lookup(
-            stream,
-            &kestrel_backend::EmbeddingArgs {
-                weight: prepared,
-                token_ids: token_view,
-                out: out_view,
-            },
-        )
-        .map_err(|error| format!("{label} embedding_lookup failed: {error}"))?;
-    }
-    sync(stream)?;
-    let actual = download_f32(ctx, stream, &out_buffer, dtype)?;
-    let mut expected = Vec::with_capacity(tokens.len() * hidden);
-    for &token in tokens {
-        let row =
-            usize::try_from(token).map_err(|_| format!("{label} token {token} exceeds usize"))?;
-        if row >= vocab {
-            return Err(format!("{label} token {row} >= vocab {vocab}"));
-        }
-        let start = row * hidden;
-        let end = start + hidden;
-        let values = weight_values
-            .get(start..end)
-            .ok_or_else(|| format!("{label} dequantized row {row} unavailable"))?;
-        expected.extend(values.iter().map(|&value| value as f64));
-    }
-    compare_close(&actual, &expected, dtype, label)
-}
-
 fn verify_native_weight_gemm_embedding(
     ctx: &Context,
     stream: &Stream,
@@ -245,11 +194,13 @@ fn verify_native_weight_gemm_embedding(
         ctx,
         stream,
         dtype,
-        &prepared,
-        &native.values,
+        EmbeddingCheck {
+            prepared: &prepared,
+            weight_values: &native.values,
+            vocab: rows,
+            hidden: cols,
+        },
         &[1, 0, 1],
-        rows,
-        cols,
         &format!("native {} embedding", kind_label(kind)),
     )
 }
@@ -264,9 +215,6 @@ fn verify_native_pool_cached(
     let hidden = block_elements;
     let intermediate = block_elements;
     let shared_intermediate = block_elements;
-    let experts = 2usize;
-    let top_k = 1usize;
-    let tokens = 2usize;
     let max_slots = 2usize;
     let host_kind = HostQuantKind::from_abi_quant_kind(kind)
         .ok_or_else(|| format!("missing HostQuantKind for {kind}"))?;
@@ -328,87 +276,28 @@ fn verify_native_pool_cached(
         .prepare_weight(&view_gate)
         .map_err(|error| format!("{} shared gate prepare: {error}", kind_label(kind)))?;
 
-    let hidden_values = dense_values(tokens, hidden, seed + 7);
-    let hidden_buffer = upload_f32(ctx, stream, &hidden_values, dtype)?;
-    let idx_values = [0u32, 1u32];
-    let prob_values = [0.5f32, 0.75f32];
-    let slot_values = [0u32, 1u32];
-    let idx_buffer = upload_bytes(ctx, stream, &encode_u32(&idx_values))?;
-    let prob_buffer = upload_f32(ctx, stream, &prob_values, KESTREL_DTYPE_F32)?;
-    let slots_buffer = upload_bytes(ctx, stream, &encode_u32(&slot_values))?;
-    let slot_refs: Vec<Option<(&[f32], &[f32])>> = vec![
-        Some((gate0.values.as_slice(), down0.values.as_slice())),
-        Some((gate1.values.as_slice(), down1.values.as_slice())),
-    ];
-    for shared_mode in [0u8, 2u8] {
-        let label = format!("native {} cached shared {shared_mode}", kind_label(kind));
-        let out_buffer = allocate(
-            ctx,
-            allocation_bytes(&[tokens as u64, hidden as u64], dtype)?,
-        )?;
-        let (up, down_w, gate_w) = if shared_mode > 0 {
-            (
-                Some(&shared_up_weight),
-                Some(&shared_down_weight),
-                Some(&shared_gate_weight),
-            )
-        } else {
-            (None, None, None)
-        };
-        cached_with(
-            ctx,
-            stream,
-            dense_view(&hidden_buffer, dtype, &[tokens as u64, hidden as u64])?,
-            dense_view(&out_buffer, dtype, &[tokens as u64, hidden as u64])?,
-            dense_view(
-                &idx_buffer,
-                KESTREL_DTYPE_UINT32,
-                &[tokens as u64, top_k as u64],
-            )?,
-            dense_view(
-                &prob_buffer,
-                KESTREL_DTYPE_F32,
-                &[tokens as u64, top_k as u64],
-            )?,
-            dense_view(&slots_buffer, KESTREL_DTYPE_UINT32, &[experts as u64])?,
-            &pool,
-            up,
-            down_w,
-            gate_w,
-            fixture_dim(experts),
-            fixture_dim(top_k),
-            fixture_dim(intermediate),
-            if shared_mode > 0 {
-                fixture_dim(shared_intermediate)
-            } else {
-                0
+    check_native_pool(
+        ctx,
+        stream,
+        dtype,
+        NativePoolCase {
+            label: &format!("native {}", kind_label(kind)),
+            pool: &pool,
+            width: hidden,
+            seed,
+            slots: [
+                (&gate0.values, &down0.values),
+                (&gate1.values, &down1.values),
+            ],
+            shared: SharedGolden {
+                gate_up: &shared_up.values,
+                down: &shared_down.values,
+                gate_weight: Some(&shared_gate.values),
+                intermediate: shared_intermediate,
             },
-            fixture_dim(hidden),
-        )
-        .map_err(|error| format!("{label} forward failed: {error}"))?;
-        sync(stream)?;
-        let actual = download_f32(ctx, stream, &out_buffer, dtype)?;
-        let shared_golden = (shared_mode > 0).then_some(SharedGolden {
-            gate_up: &shared_up.values,
-            down: &shared_down.values,
-            gate_weight: Some(&shared_gate.values),
-            intermediate: shared_intermediate,
-        });
-        let expected = moe_forward_cached_golden(
-            &hidden_values,
-            tokens,
-            hidden,
-            intermediate,
-            top_k,
-            &idx_values,
-            &prob_values,
-            &slot_values,
-            &slot_refs,
-            shared_golden.as_ref(),
-        )?;
-        compare_close(&actual, &expected, dtype, &label)?;
-    }
-    Ok(())
+            weights: [&shared_up_weight, &shared_down_weight, &shared_gate_weight],
+        },
+    )
 }
 
 fn verify_negative_validation(ctx: &Context, stream: &Stream, kind: u32) -> Result<(), String> {
@@ -487,6 +376,19 @@ fn verify_negative_validation(ctx: &Context, stream: &Stream, kind: u32) -> Resu
         ctx.create_expert_pool(1, bad_layout).map(|_| ()),
     )?;
 
+    verify_native_schema(ctx, kind, host_kind, block_elements, &shape, &native.data)?;
+    verify_native_pool_uploads(ctx, stream, kind, host_kind, cols)
+}
+
+fn verify_native_schema(
+    ctx: &Context,
+    kind: u32,
+    host_kind: HostQuantKind,
+    block_elements: usize,
+    shape: &[u64],
+    data: &[u8],
+) -> Result<(), String> {
+    let cols = block_elements;
     let base = KestrelQuantSchema {
         struct_size: kestrel_backend_abi::abi_size::<KestrelQuantSchema>(),
         kind,
@@ -550,7 +452,7 @@ fn verify_negative_validation(ctx: &Context, stream: &Stream, kind: u32) -> Resu
         ),
     ];
     for (label, schema) in bad_schemas {
-        let bad_view = WeightView::host_native_quant(host_kind, &shape, &native.data)
+        let bad_view = WeightView::host_native_quant(host_kind, shape, data)
             .map_err(|error| format!("{label} view: {error}"))?
             .with_quant(schema)
             .map_err(|error| format!("{label} schema: {error}"))?;
@@ -562,20 +464,20 @@ fn verify_negative_validation(ctx: &Context, stream: &Stream, kind: u32) -> Resu
     };
     expect_client_invalid_argument(
         "native schema small struct_size",
-        WeightView::host_native_quant(host_kind, &shape, &native.data)
+        WeightView::host_native_quant(host_kind, shape, data)
             .map_err(|error| format!("small schema view: {error}"))?
             .with_quant(small_schema)
             .map(|_| ()),
     )?;
     let one_byte = [1u8];
-    let scales_view = WeightView::host_native_quant(host_kind, &shape, &native.data)
+    let scales_view = WeightView::host_native_quant(host_kind, shape, data)
         .map_err(|error| format!("scales view: {error}"))?
         .with_scales(WeightDataSource::Host(&one_byte))
         .map_err(|error| format!("scales attach: {error}"))?;
     expect_unsupported_status("native weight scales present", || {
         ctx.prepare_weight(&scales_view).map(|_| ())
     })?;
-    let zp_view = WeightView::host_native_quant(host_kind, &shape, &native.data)
+    let zp_view = WeightView::host_native_quant(host_kind, shape, data)
         .map_err(|error| format!("zero points view: {error}"))?
         .with_zero_points(WeightDataSource::Host(&one_byte))
         .map_err(|error| format!("zero points attach: {error}"))?;
@@ -583,6 +485,17 @@ fn verify_negative_validation(ctx: &Context, stream: &Stream, kind: u32) -> Resu
         ctx.prepare_weight(&zp_view).map(|_| ())
     })?;
 
+    Ok(())
+}
+
+fn verify_native_pool_uploads(
+    ctx: &Context,
+    stream: &Stream,
+    kind: u32,
+    host_kind: HostQuantKind,
+    cols: usize,
+) -> Result<(), String> {
+    let one_byte = [1u8];
     let layout = ExpertPoolLayout {
         gate_up_rows: fixture_dim(2 * cols),
         gate_up_cols: fixture_dim(cols),

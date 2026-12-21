@@ -31,6 +31,31 @@ pub fn fp8_e5m2_to_f32(byte: u8) -> f32 {
     decode_e5m2(byte)
 }
 
+/// The caller handles NaNs, infinities and the largest finite magnitude.
+/// Round the combined exponent and fraction so a carry also promotes the
+/// largest subnormal to the smallest normal.
+#[inline]
+fn encode_finite(bits: u32, bias: i32, mantissa_bits: u32) -> u8 {
+    let exp = ((bits >> F32_EXP_SHIFT) & 0xff) as i32 - F32_EXP_BIAS;
+    let frac = bits & 0x007f_ffff;
+    let min_normal = 1 - bias;
+    let discarded = F32_FRAC_BITS - mantissa_bits;
+    let (prefix, significand, shift) = if exp >= min_normal {
+        (((exp + bias) as u32) << mantissa_bits, frac, discarded)
+    } else {
+        let extra = (min_normal - exp) as u32;
+        if extra > mantissa_bits + 1 {
+            return 0;
+        }
+        (0, frac | (1 << F32_FRAC_BITS), discarded + extra)
+    };
+    let code = prefix | (significand >> shift);
+    let remainder = significand & ((1 << shift) - 1);
+    let halfway = 1 << (shift - 1);
+    let increment = remainder > halfway || (remainder == halfway && code & 1 != 0);
+    (code + u32::from(increment)) as u8
+}
+
 /// Exact IEEE 754 binary32 -> OCP FP8 E4M3FN conversion with
 /// round-to-nearest-even and sat-finite clamp to 448.0 (matching upstream
 /// Kestrel `f32_to_fp8_e4m3`).
@@ -49,36 +74,7 @@ pub fn f32_to_fp8_e4m3(value: f32) -> u8 {
     if abs_value == 0.0 {
         return sign;
     }
-    let exp = ((abs_bits >> 23) & 0xFF) as i32 - 127;
-    let frac = abs_bits & 0x007F_FFFF;
-
-    if exp >= -6 {
-        let rem = frac & 0x000F_FFFF;
-        let lsb = (frac >> 20) & 1;
-        let round_inc = u32::from(rem > 0x0008_0000 || (rem == 0x0008_0000 && lsb == 1));
-        let mut mantissa = (frac >> 20) + round_inc;
-        let mut encoded_exp = (exp + 7) as u32;
-        if mantissa == 8 {
-            mantissa = 0;
-            encoded_exp += 1;
-        }
-        if encoded_exp > 15 || (encoded_exp == 15 && mantissa >= 7) {
-            return sign | 0x7E;
-        }
-        return sign | ((encoded_exp as u8) << 3) | (mantissa as u8);
-    }
-
-    if exp < -10 {
-        return sign;
-    }
-    let signature = 0x0080_0000 | frac;
-    let shift = (14 - exp) as u32;
-    let quotient = signature >> shift;
-    let remainder = signature & ((1u32 << shift) - 1);
-    let half = 1u32 << (shift - 1);
-    let lsb = quotient & 1;
-    let round_inc = u32::from(remainder > half || (remainder == half && lsb == 1));
-    sign | ((quotient + round_inc) as u8)
+    sign | encode_finite(abs_bits, E4M3_EXP_BIAS, E4M3_MANTISSA_BITS)
 }
 
 /// IEEE 754 binary32 -> OCP FP8 E5M2 with round-to-nearest-even. Finite
@@ -103,34 +99,7 @@ pub fn f32_to_fp8_e5m2(value: f32) -> u8 {
     if abs_value == 0.0 {
         return sign;
     }
-    let exp = ((abs_bits >> 23) & 0xFF) as i32 - 127;
-    let frac = abs_bits & 0x007F_FFFF;
-    if exp >= -14 {
-        let rem = frac & 0x001F_FFFF;
-        let lsb = (frac >> 21) & 1;
-        let round_inc = u32::from(rem > 0x0010_0000 || (rem == 0x0010_0000 && lsb == 1));
-        let mut mantissa = (frac >> 21) + round_inc;
-        let mut encoded_exp = (exp + 15) as u32;
-        if mantissa == 4 {
-            mantissa = 0;
-            encoded_exp += 1;
-        }
-        if encoded_exp >= 31 {
-            return sign | 0x7B;
-        }
-        return sign | ((encoded_exp as u8) << 2) | (mantissa as u8);
-    }
-    if exp < -17 {
-        return sign;
-    }
-    let signature = 0x0080_0000 | frac;
-    let shift = (16 - exp) as u32;
-    let quotient = signature >> shift;
-    let remainder = signature & ((1u32 << shift) - 1);
-    let half = 1u32 << (shift - 1);
-    let lsb = quotient & 1;
-    let round_inc = u32::from(remainder > half || (remainder == half && lsb == 1));
-    sign | ((quotient + round_inc) as u8)
+    sign | encode_finite(abs_bits, E5M2_EXP_BIAS, E5M2_MANTISSA_BITS)
 }
 
 /// Multiplies every OCP FP8 E4M3FN scale byte in-place by `ratio` in FP32 and
@@ -210,6 +179,27 @@ fn decode_subnormal(sign: u32, frac: u32, mantissa_bits: u32, min_normal_exp: i3
 #[cfg(test)]
 mod tests {
     use super::{decode_e4m3, decode_e5m2};
+
+    fn check_fp8_rounding(max: u8, decode: fn(u8) -> f32, encode: fn(f32) -> u8) {
+        for sign in [0u8, 0x80] {
+            for lo in 0..max {
+                let a = decode(lo | sign);
+                let b = decode((lo + 1) | sign);
+                let mid = (a + b) * 0.5;
+                assert_eq!(encode(a), lo | sign);
+                assert_eq!(encode(f32::from_bits(mid.to_bits() - 1)), lo | sign);
+                assert_eq!(encode(mid), (lo + (lo & 1)) | sign);
+                assert_eq!(encode(f32::from_bits(mid.to_bits() + 1)), (lo + 1) | sign);
+            }
+            assert_eq!(encode(decode(max | sign)), max | sign);
+        }
+    }
+
+    #[test]
+    fn encoders_round_every_finite_midpoint_to_even() {
+        check_fp8_rounding(0x7e, decode_e4m3, super::f32_to_fp8_e4m3);
+        check_fp8_rounding(0x7b, decode_e5m2, super::f32_to_fp8_e5m2);
+    }
 
     #[test]
     fn e4m3_decodes_known_bit_patterns() {

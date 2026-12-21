@@ -14,10 +14,7 @@ pub struct HybridStatePool {
 
 impl HybridStatePool {
     pub fn new(max_slots: usize) -> Self {
-        let mut free_slots = VecDeque::with_capacity(max_slots);
-        for s in 0..max_slots {
-            free_slots.push_back(s as i32);
-        }
+        let free_slots = crate::slot_ids::free_ids(0, max_slots);
         Self {
             max_slots,
             free_slots,
@@ -41,6 +38,9 @@ impl HybridStatePool {
     }
 
     pub fn alloc_slot(&mut self, seq_id: u64) -> Result<i32> {
+        if self.max_slots > i32::MAX as usize + 1 {
+            bail!("recurrent slot count exceeds the physical i32 ID space");
+        }
         if let Some(&existing) = self.seq_to_slot.get(&seq_id) {
             return Ok(existing);
         }

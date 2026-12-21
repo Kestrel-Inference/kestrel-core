@@ -54,18 +54,18 @@ fn parses_generate_args_with_defaults() {
             assert_eq!(args.prompt, None);
             assert!(args.stop_tokens.is_empty());
             assert!(!args.stream);
-            assert_eq!(args.max_new_tokens, 16);
+            assert_eq!(args.max_new_tokens, None);
             assert_eq!(args.temperature, 0.0);
             assert_eq!(args.top_p, 1.0);
             assert_eq!(args.top_k, 0);
             assert_eq!(args.min_p, 0.0);
             assert_eq!(args.seed, 0);
-            assert_eq!(args.max_context, 256);
+            assert_eq!(args.max_context, None);
             assert_eq!(args.max_sequences, 1);
             assert_eq!(args.block_size, 16);
             assert_eq!(args.compute_dtype, None);
             assert_eq!(args.kv_blocks, None);
-            assert_eq!(args.vram_reserve_mb, 512);
+            assert_eq!(args.vram_reserve_mb, None);
             assert!(args.model_options.is_empty());
         }
         Commands::Conformance(_) | Commands::Doctor(_) | Commands::Plan(_) | Commands::Serve(_) => {
@@ -162,19 +162,19 @@ fn parses_generate_args_with_overrides() {
             assert_eq!(args.prompt_ids.as_deref(), Some("4,5"));
             assert_eq!(args.prompt, None);
             assert_eq!(args.stop_tokens, vec![2, 42]);
-            assert_eq!(args.max_new_tokens, 4);
+            assert_eq!(args.max_new_tokens, Some(4));
             assert!(args.stream);
             assert_eq!(args.temperature, 0.7);
             assert_eq!(args.top_p, 0.9);
             assert_eq!(args.top_k, 40);
             assert_eq!(args.min_p, 0.05);
             assert_eq!(args.seed, 42);
-            assert_eq!(args.max_context, 512);
+            assert_eq!(args.max_context, Some(512));
             assert_eq!(args.max_sequences, 2);
             assert_eq!(args.block_size, 8);
             assert_eq!(args.compute_dtype.as_deref(), Some("bf16"));
             assert_eq!(args.kv_blocks, Some(64));
-            assert_eq!(args.vram_reserve_mb, 256);
+            assert_eq!(args.vram_reserve_mb, Some(256));
             assert_eq!(
                 args.model_options,
                 vec![
@@ -257,12 +257,12 @@ fn parses_serve_args_with_defaults() {
             assert_eq!(args.name, "kestrel");
             assert_eq!(args.host, "127.0.0.1");
             assert_eq!(args.port, 18000);
-            assert_eq!(args.max_context, 2048);
+            assert_eq!(args.max_context, None);
             assert_eq!(args.max_sequences, 8);
             assert_eq!(args.block_size, 16);
             assert_eq!(args.compute_dtype, None);
             assert_eq!(args.kv_blocks, None);
-            assert_eq!(args.vram_reserve_mb, 512);
+            assert_eq!(args.vram_reserve_mb, None);
             assert_eq!(args.max_batch, 8);
             assert_eq!(args.schedule_policy, "lpm");
             assert_eq!(args.schedule_conservativeness, 1.0);
@@ -320,12 +320,12 @@ fn parses_serve_args_with_overrides() {
             assert_eq!(args.name, "test-model");
             assert_eq!(args.host, "0.0.0.0");
             assert_eq!(args.port, 18080);
-            assert_eq!(args.max_context, 4096);
+            assert_eq!(args.max_context, Some(4096));
             assert_eq!(args.max_sequences, 4);
             assert_eq!(args.block_size, 32);
             assert_eq!(args.compute_dtype.as_deref(), Some("bf16"));
             assert_eq!(args.kv_blocks, Some(128));
-            assert_eq!(args.vram_reserve_mb, 128);
+            assert_eq!(args.vram_reserve_mb, Some(128));
             assert_eq!(args.max_batch, 16);
             assert_eq!(args.schedule_policy, "fcfs");
             assert_eq!(args.schedule_conservativeness, 2.5);
@@ -731,18 +731,18 @@ fn parse_model_options_rejects_missing_equals_empty_key_and_duplicates() {
 
 #[test]
 fn build_model_options_inserts_vram_reserve_bytes_and_checks_overflow() {
-    let options =
-        build_model_options(&["prefillChunkTokens=128".to_string()], 512).expect("model options");
+    let options = build_model_options(&["prefillChunkTokens=128".to_string()], Some(512))
+        .expect("model options");
     assert_eq!(
         options.get("vramReserveBytes"),
         Some(&Value::String((512u64 * 1024 * 1024).to_string()))
     );
-    let zero = build_model_options(&[], 0).expect("zero reserve");
+    let zero = build_model_options(&[], Some(0)).expect("zero reserve");
     assert_eq!(
         zero.get("vramReserveBytes"),
         Some(&Value::String("0".to_string()))
     );
-    let error = build_model_options(&[], u64::MAX).expect_err("overflow");
+    let error = build_model_options(&[], Some(u64::MAX)).expect_err("overflow");
     assert!(
         error.to_string().contains("overflows"),
         "unexpected error: {error:#}"

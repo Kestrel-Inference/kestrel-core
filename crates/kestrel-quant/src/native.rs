@@ -278,10 +278,9 @@ fn compute_native_expert_forward(
     down: NativeQuantMatrixRef<'_>,
     mid: &mut [f32],
 ) -> Result<(), NativeQuantError> {
-    let intermediate = down.cols;
     let gate_up_dot = |row: usize, input: &[f32]| gate_up.dot_row_unchecked(row, input);
     let down_dot = |row: usize, input: &[f32]| down.dot_row_unchecked(row, input);
-    kernel::compute_expert_forward(x, out, prob, intermediate, gate_up_dot, down_dot, mid)
+    kernel::compute_expert_forward(x, out, prob, gate_up_dot, down_dot, mid)
 }
 
 #[inline]
@@ -293,8 +292,7 @@ fn compute_native_expert_forward_parallel(
     down: NativeQuantMatrixRef<'_>,
     mid: &mut [f32],
 ) -> Result<(), NativeQuantError> {
-    let intermediate = down.cols;
     let gate_up_dot = |row: usize, input: &[f32]| gate_up.dot_row_unchecked(row, input);
     let down_dot = |row: usize, input: &[f32]| down.dot_row_unchecked(row, input);
-    kernel::compute_expert_forward_parallel(x, out, prob, intermediate, gate_up_dot, down_dot, mid)
+    kernel::compute_expert_forward_parallel(x, out, prob, gate_up_dot, down_dot, mid)
 }

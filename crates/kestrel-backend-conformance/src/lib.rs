@@ -7,6 +7,7 @@
 mod checks_attn;
 mod checks_basic;
 mod checks_dflash2;
+mod checks_embedding;
 mod checks_errors;
 mod checks_errors_ops;
 mod checks_expert_pool;

@@ -160,12 +160,7 @@ fn positive_usize(root: &Value, vision: Option<&Value>, key: &str) -> Option<usi
     if let Some(value) = value.as_u64() {
         return usize::try_from(value).ok().filter(|&value| value > 0);
     }
-    let value = value.as_f64()?;
-    if value.is_finite() && value >= 1.0 && value.fract() == 0.0 && value <= usize::MAX as f64 {
-        Some(value as usize)
-    } else {
-        None
-    }
+    crate::preprocess::grid_cells(value.as_f64()?).filter(|&v| v > 0)
 }
 
 fn boolean(root: &Value, vision: Option<&Value>, key: &str) -> Option<bool> {
@@ -348,5 +343,14 @@ mod tests {
         // [1, 2, 3] sums to 6 != rotary_dim / 2 = 32, so the generic split is used.
         assert_eq!(cfg.mrope_section, [11, 11, 10]);
         assert!(cfg.interleaved_mrope);
+    }
+}
+
+#[cfg(test)]
+mod dimension_tests {
+    #[test]
+    fn reject_float_at_exclusive_dimension_limit() {
+        let root = serde_json::json!({"width":18446744073709551616.0});
+        assert_eq!(super::positive_usize(&root, None, "width"), None);
     }
 }

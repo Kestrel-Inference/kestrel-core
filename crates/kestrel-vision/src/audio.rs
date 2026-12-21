@@ -222,7 +222,8 @@ fn decode_sample(bytes: &[u8], fmt: SampleFormat) -> f32 {
         }
         SampleFormat::PcmI32 => {
             let v = i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-            (f64::from(v) / 2_147_483_648.0) as f32
+            // Scaling by an exact power of two preserves the rounded significand.
+            v as f32 / 2_147_483_648.0
         }
         SampleFormat::Float32 => {
             let v = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
@@ -264,6 +265,44 @@ fn resampled_len(src_len: usize, src_rate: u32, dst_rate: u32) -> Result<usize> 
     let out = num / u128::from(src_rate);
     let out_usize = usize::try_from(out.max(1)).context("resampled audio length exceeds usize")?;
     Ok(out_usize)
+}
+
+fn resample_mono_linear(
+    frames: usize,
+    src_rate: u32,
+    dst_rate: u32,
+    read: impl Fn(usize) -> f32,
+) -> Result<Vec<f32>> {
+    let out_len = resampled_len(frames, src_rate, dst_rate)?;
+    if out_len > MAX_AUDIO_SAMPLES {
+        bail!(
+            "resampled audio ({out_len} samples) exceeds MAX_AUDIO_SAMPLES ({MAX_AUDIO_SAMPLES})"
+        );
+    }
+    if src_rate == dst_rate {
+        return Ok((0..frames).map(read).collect());
+    }
+    let period = u64::from(dst_rate);
+    let last = frames - 1;
+    let mut out = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        // The output budget bounds i * src_rate to u64. A whole frame must
+        // remain exact even when the sample-rate ratio is a recurring fraction.
+        let phase = i as u64 * u64::from(src_rate);
+        let idx0 = usize::try_from(phase / period)
+            .context("audio frame index overflow")?
+            .min(last);
+        let remainder = phase % period;
+        if remainder == 0 || idx0 == last {
+            out.push(read(idx0));
+            continue;
+        }
+        let idx1 = idx0 + 1;
+        // Both operands fit exactly in f32 at the supported sample rates.
+        let frac = remainder as f32 / dst_rate as f32;
+        out.push(read(idx0) * (1.0 - frac) + read(idx1) * frac);
+    }
+    Ok(out)
 }
 
 /// Decodes a RIFF WAV byte buffer to mono `f32` PCM resampled to `16_000 Hz`.
@@ -341,31 +380,9 @@ pub fn decode_wav_mono_f32_to_rate(bytes: &[u8], target_sample_rate: u32) -> Res
         bail!("audio duration ({secs:.2}s) exceeds MAX_AUDIO_SECS ({MAX_AUDIO_SECS}s)");
     }
 
-    let out_len = resampled_len(num_src_frames, fmt.sample_rate, target_sample_rate)?;
-    if out_len > MAX_AUDIO_SAMPLES {
-        bail!(
-            "decoded audio length ({out_len} samples) exceeds MAX_AUDIO_SAMPLES ({MAX_AUDIO_SAMPLES})"
-        );
-    }
-
-    let mut samples = Vec::with_capacity(out_len);
-    if fmt.sample_rate == target_sample_rate {
-        for frame_idx in 0..num_src_frames {
-            samples.push(read_mono_frame(data, &fmt, frame_idx));
-        }
-    } else {
-        let ratio = f64::from(fmt.sample_rate) / f64::from(target_sample_rate);
-        let last_idx = num_src_frames - 1;
-        for i in 0..out_len {
-            let pos = (i as f64) * ratio;
-            let idx0 = (pos.floor() as usize).min(last_idx);
-            let idx1 = (idx0 + 1).min(last_idx);
-            let frac = (pos - (idx0 as f64)).clamp(0.0, 1.0) as f32;
-            let s0 = read_mono_frame(data, &fmt, idx0);
-            let s1 = read_mono_frame(data, &fmt, idx1);
-            samples.push(s0 * (1.0 - frac) + s1 * frac);
-        }
-    }
+    let samples = resample_mono_linear(num_src_frames, fmt.sample_rate, target_sample_rate, |i| {
+        read_mono_frame(data, &fmt, i)
+    })?;
 
     let duration_secs = (samples.len() as f64) / f64::from(target_sample_rate);
     Ok(DecodedAudio {

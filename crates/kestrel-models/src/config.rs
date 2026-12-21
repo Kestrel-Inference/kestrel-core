@@ -154,11 +154,13 @@ impl DenseConfig {
             }
         };
         let eps = raw.rms_norm_eps.unwrap_or(DEFAULT_RMS_NORM_EPS);
-        if !eps.is_finite() || eps < 0.0 {
-            return Err(ModelError::Config(
-                "rms_norm_eps must be finite and non-negative".to_string(),
-            ));
-        }
+        let rms_norm_eps = kestrel_weights::checked_f32(eps)
+            .filter(|&v| v >= 0.0)
+            .ok_or_else(|| {
+                ModelError::Config(
+                    "rms_norm_eps must be non-negative and representable in FP32".to_string(),
+                )
+            })?;
         let config = Self {
             vocab_size: raw.vocab_size,
             hidden_size: raw.hidden_size,
@@ -168,7 +170,7 @@ impl DenseConfig {
             num_key_value_heads,
             head_dim,
             max_position_embeddings: raw.max_position_embeddings,
-            rms_norm_eps: eps as f32,
+            rms_norm_eps,
             rope_theta: raw.rope_theta.unwrap_or(DEFAULT_ROPE_THETA),
             tie_word_embeddings: raw
                 .tie_word_embeddings

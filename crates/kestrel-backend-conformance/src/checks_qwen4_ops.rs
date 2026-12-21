@@ -125,145 +125,76 @@ pub(crate) fn verify_gdn(
     let mut golden_conv: Vec<f64> = conv_initial.iter().map(|&value| value as f64).collect();
     let mut golden_ssm: Vec<f64> = ssm_initial.iter().map(|&value| value as f64).collect();
 
-    let prefill_qkv = representable_values(21, 16);
-    let prefill_z = representable_values(22, 8);
-    let prefill_b = representable_values(23, 4);
-    let prefill_a = representable_values(24, 4);
-    let prefill_slots = [0u32];
-    let prefill_lens = [2u32];
-    let expected_prefill = golden_qwen4::gdn_core(
-        &GdnGolden {
-            qkv: &prefill_qkv,
-            z: &prefill_z,
-            b: &prefill_b,
-            a: &prefill_a,
-            conv_weight: &conv_weight_values,
-            dt_bias: &dt_bias_values,
-            a_log: &a_log_values,
-            norm_weight: &norm_weight_values,
-            seq_slots: &prefill_slots,
-            query_lens: &prefill_lens,
-            num_slots: 1,
-            num_k_heads: 1,
-            num_v_heads: 2,
-            key_head_dim: 2,
-            value_head_dim: 2,
-            conv_kernel: 2,
-            rms_eps: 1e-5,
-            l2norm_eps: 1e-5,
-            sigmoid_gate: true,
-        },
-        &mut golden_conv,
-        &mut golden_ssm,
-    )?;
-    let actual_prefill = run_gdn_call(&GdnCall {
-        ops,
-        ctx,
-        stream,
-        dtype,
-        weights: &weights,
-        conv_state: &conv_state_buffer,
-        ssm_state: &ssm_state_buffer,
-        tokens: 2,
-        qkv: &prefill_qkv,
-        z: &prefill_z,
-        b: &prefill_b,
-        a: &prefill_a,
-        seq_slots: &prefill_slots,
-        query_lens: &prefill_lens,
-        sigmoid_gate: true,
-        label: "prefill",
-    })?;
-    compare_close(
-        &actual_prefill,
-        &expected_prefill,
-        dtype,
-        "gdn_core prefill out",
-    )?;
-    let actual_conv = download_f32(ctx, stream, &conv_state_buffer, dtype)?;
-    compare_close(
-        &actual_conv,
-        &golden_conv,
-        dtype,
-        "gdn_core prefill conv_state",
-    )?;
-    let actual_ssm = download_f32(ctx, stream, &ssm_state_buffer, KESTREL_DTYPE_F32)?;
-    compare_close(
-        &actual_ssm,
-        &golden_ssm,
-        KESTREL_DTYPE_F32,
-        "gdn_core prefill ssm_state",
-    )?;
-
-    let decode_qkv = representable_values(25, 8);
-    let decode_z = representable_values(26, 4);
-    let decode_b = representable_values(27, 2);
-    let decode_a = representable_values(29, 2);
-    let decode_slots = [0u32];
-    let decode_lens = [1u32];
-    let expected_decode = golden_qwen4::gdn_core(
-        &GdnGolden {
-            qkv: &decode_qkv,
-            z: &decode_z,
-            b: &decode_b,
-            a: &decode_a,
-            conv_weight: &conv_weight_values,
-            dt_bias: &dt_bias_values,
-            a_log: &a_log_values,
-            norm_weight: &norm_weight_values,
-            seq_slots: &decode_slots,
-            query_lens: &decode_lens,
-            num_slots: 1,
-            num_k_heads: 1,
-            num_v_heads: 2,
-            key_head_dim: 2,
-            value_head_dim: 2,
-            conv_kernel: 2,
-            rms_eps: 1e-5,
-            l2norm_eps: 1e-5,
-            sigmoid_gate: false,
-        },
-        &mut golden_conv,
-        &mut golden_ssm,
-    )?;
-    let actual_decode = run_gdn_call(&GdnCall {
-        ops,
-        ctx,
-        stream,
-        dtype,
-        weights: &weights,
-        conv_state: &conv_state_buffer,
-        ssm_state: &ssm_state_buffer,
-        tokens: 1,
-        qkv: &decode_qkv,
-        z: &decode_z,
-        b: &decode_b,
-        a: &decode_a,
-        seq_slots: &decode_slots,
-        query_lens: &decode_lens,
-        sigmoid_gate: false,
-        label: "decode",
-    })?;
-    compare_close(
-        &actual_decode,
-        &expected_decode,
-        dtype,
-        "gdn_core decode out",
-    )?;
-    let actual_conv = download_f32(ctx, stream, &conv_state_buffer, dtype)?;
-    compare_close(
-        &actual_conv,
-        &golden_conv,
-        dtype,
-        "gdn_core decode conv_state",
-    )?;
-    let actual_ssm = download_f32(ctx, stream, &ssm_state_buffer, KESTREL_DTYPE_F32)?;
-    compare_close(
-        &actual_ssm,
-        &golden_ssm,
-        KESTREL_DTYPE_F32,
-        "gdn_core decode ssm_state",
-    )
+    for (phase, tokens, seeds, sigmoid_gate) in [
+        ("prefill", 2usize, [21, 22, 23, 24], true),
+        ("decode", 1, [25, 26, 27, 29], false),
+    ] {
+        let qkv = representable_values(seeds[0], tokens * 8);
+        let z = representable_values(seeds[1], tokens * 4);
+        let b = representable_values(seeds[2], tokens * 2);
+        let a = representable_values(seeds[3], tokens * 2);
+        let slots = [0u32];
+        let lens = [crate::harness::fixture_dim(tokens)];
+        let expected = golden_qwen4::gdn_core(
+            &GdnGolden {
+                qkv: &qkv,
+                z: &z,
+                b: &b,
+                a: &a,
+                conv_weight: &conv_weight_values,
+                dt_bias: &dt_bias_values,
+                a_log: &a_log_values,
+                norm_weight: &norm_weight_values,
+                seq_slots: &slots,
+                query_lens: &lens,
+                num_slots: 1,
+                num_k_heads: 1,
+                num_v_heads: 2,
+                key_head_dim: 2,
+                value_head_dim: 2,
+                conv_kernel: 2,
+                rms_eps: 1e-5,
+                l2norm_eps: 1e-5,
+                sigmoid_gate,
+            },
+            &mut golden_conv,
+            &mut golden_ssm,
+        )?;
+        let actual = run_gdn_call(&GdnCall {
+            ops,
+            ctx,
+            stream,
+            dtype,
+            weights: &weights,
+            conv_state: &conv_state_buffer,
+            ssm_state: &ssm_state_buffer,
+            tokens,
+            qkv: &qkv,
+            z: &z,
+            b: &b,
+            a: &a,
+            seq_slots: &slots,
+            query_lens: &lens,
+            sigmoid_gate,
+            label: phase,
+        })?;
+        compare_close(&actual, &expected, dtype, &format!("gdn_core {phase} out"))?;
+        let actual_conv = download_f32(ctx, stream, &conv_state_buffer, dtype)?;
+        compare_close(
+            &actual_conv,
+            &golden_conv,
+            dtype,
+            &format!("gdn_core {phase} conv_state"),
+        )?;
+        let actual_ssm = download_f32(ctx, stream, &ssm_state_buffer, KESTREL_DTYPE_F32)?;
+        compare_close(
+            &actual_ssm,
+            &golden_ssm,
+            KESTREL_DTYPE_F32,
+            &format!("gdn_core {phase} ssm_state"),
+        )?;
+    }
+    Ok(())
 }
 
 struct PleWeights {
@@ -505,193 +436,105 @@ pub(crate) fn verify_ple(
     let conv_state_buffer = upload_f32(ctx, stream, &conv_initial, dtype)?;
     let mut golden_conv: Vec<f64> = conv_initial.iter().map(|&value| value as f64).collect();
 
-    let prefill_hyper = representable_values(36, 4);
-    let prefill_ngrams = [1u32, 3u32];
-    let prefill_slots = [0u32];
-    let prefill_lens = [2u32];
-    let expected_prefill = golden_qwen4::ple_forward(
-        &PleGolden {
-            hyper: &prefill_hyper,
-            ngram_rows: &prefill_ngrams,
-            key_weight: &key_values,
-            value_weight: &value_values,
-            table_weight: &table_values,
-            norm_key: &norm_key_values,
-            norm_query: &norm_query_values,
-            norm_conv: &norm_conv_values,
-            conv_weight: &conv_weight_values,
-            seq_slots: &prefill_slots,
-            query_lens: &prefill_lens,
-            num_slots: 1,
-            hc: 1,
-            hidden: 2,
-            ngram_heads: 1,
-            head_dim: 1,
-            kernel: 2,
-            dilation: 1,
-            eps: 1e-5,
-        },
-        &mut golden_conv,
-    )?;
-    let expected_prefill_state = golden_conv.clone();
-    let actual_prefill = run_ple_call(&PleCall {
-        ops,
-        ctx,
-        stream,
-        dtype,
-        weights: &weights,
-        conv_state: &conv_state_buffer,
-        tokens: 2,
-        hyper: &prefill_hyper,
-        ngram_rows: &prefill_ngrams,
-        seq_slots: &prefill_slots,
-        query_lens: &prefill_lens,
-        in_place: false,
-        label: "prefill",
-    })?;
-    compare_close(
-        &actual_prefill,
-        &expected_prefill,
-        dtype,
-        "ple_forward prefill out",
-    )?;
-    let actual_conv = download_f32(ctx, stream, &conv_state_buffer, dtype)?;
-    compare_close(
-        &actual_conv,
-        &golden_conv,
-        dtype,
-        "ple_forward prefill conv_state",
-    )?;
-
-    let decode_hyper = representable_values(37, 2);
-    let decode_ngrams = [0u32];
-    let decode_slots = [0u32];
-    let decode_lens = [1u32];
-    let expected_decode = golden_qwen4::ple_forward(
-        &PleGolden {
-            hyper: &decode_hyper,
-            ngram_rows: &decode_ngrams,
-            key_weight: &key_values,
-            value_weight: &value_values,
-            table_weight: &table_values,
-            norm_key: &norm_key_values,
-            norm_query: &norm_query_values,
-            norm_conv: &norm_conv_values,
-            conv_weight: &conv_weight_values,
-            seq_slots: &decode_slots,
-            query_lens: &decode_lens,
-            num_slots: 1,
-            hc: 1,
-            hidden: 2,
-            ngram_heads: 1,
-            head_dim: 1,
-            kernel: 2,
-            dilation: 1,
-            eps: 1e-5,
-        },
-        &mut golden_conv,
-    )?;
-    let expected_decode_state = golden_conv.clone();
-    let actual_decode = run_ple_call(&PleCall {
-        ops,
-        ctx,
-        stream,
-        dtype,
-        weights: &weights,
-        conv_state: &conv_state_buffer,
-        tokens: 1,
-        hyper: &decode_hyper,
-        ngram_rows: &decode_ngrams,
-        seq_slots: &decode_slots,
-        query_lens: &decode_lens,
-        in_place: true,
-        label: "decode",
-    })?;
-    compare_close(
-        &actual_decode,
-        &expected_decode,
-        dtype,
-        "ple_forward decode out",
-    )?;
-    let actual_conv = download_f32(ctx, stream, &conv_state_buffer, dtype)?;
-    compare_close(
-        &actual_conv,
-        &golden_conv,
-        dtype,
-        "ple_forward decode conv_state",
-    )?;
-
-    let prefill_embeddings = gather_table_embeddings(&table_values, &prefill_ngrams, 1)?;
-    let decode_embeddings = gather_table_embeddings(&table_values, &decode_ngrams, 1)?;
     let embedded_state_buffer = upload_f32(ctx, stream, &conv_initial, dtype)?;
-    let embedded_prefill = run_ple_embedded_call(&PleEmbeddedCall {
-        ops,
-        ctx,
-        stream,
-        dtype,
-        weights: &weights,
-        conv_state: &embedded_state_buffer,
-        tokens: 2,
-        hyper: &prefill_hyper,
-        embeddings: &prefill_embeddings,
-        seq_slots: &prefill_slots,
-        query_lens: &prefill_lens,
-        in_place: false,
-        label: "prefill",
-    })?;
-    compare_close(
-        &embedded_prefill,
-        &expected_prefill,
-        dtype,
-        "ple_forward_embedded prefill out",
-    )?;
-    let forward_prefill: Vec<f64> = actual_prefill.iter().map(|&value| value as f64).collect();
-    compare_close(
-        &embedded_prefill,
-        &forward_prefill,
-        dtype,
-        "ple_forward_embedded vs ple_forward prefill",
-    )?;
-    let embedded_conv = download_f32(ctx, stream, &embedded_state_buffer, dtype)?;
-    compare_close(
-        &embedded_conv,
-        &expected_prefill_state,
-        dtype,
-        "ple_forward_embedded prefill conv_state",
-    )?;
-    let embedded_decode = run_ple_embedded_call(&PleEmbeddedCall {
-        ops,
-        ctx,
-        stream,
-        dtype,
-        weights: &weights,
-        conv_state: &embedded_state_buffer,
-        tokens: 1,
-        hyper: &decode_hyper,
-        embeddings: &decode_embeddings,
-        seq_slots: &decode_slots,
-        query_lens: &decode_lens,
-        in_place: true,
-        label: "decode",
-    })?;
-    compare_close(
-        &embedded_decode,
-        &expected_decode,
-        dtype,
-        "ple_forward_embedded decode out",
-    )?;
-    let forward_decode: Vec<f64> = actual_decode.iter().map(|&value| value as f64).collect();
-    compare_close(
-        &embedded_decode,
-        &forward_decode,
-        dtype,
-        "ple_forward_embedded vs ple_forward decode",
-    )?;
-    let embedded_conv = download_f32(ctx, stream, &embedded_state_buffer, dtype)?;
-    compare_close(
-        &embedded_conv,
-        &expected_decode_state,
-        dtype,
-        "ple_forward_embedded decode conv_state",
-    )
+
+    for (phase, seed, ngrams, in_place) in [
+        ("prefill", 36, &[1u32, 3][..], false),
+        ("decode", 37, &[0][..], true),
+    ] {
+        let tokens = ngrams.len();
+        let slots = [0u32];
+        let lens = [crate::harness::fixture_dim(tokens)];
+        let hyper = representable_values(seed, tokens * 2);
+        let expected = golden_qwen4::ple_forward(
+            &PleGolden {
+                hyper: &hyper,
+                ngram_rows: ngrams,
+                key_weight: &key_values,
+                value_weight: &value_values,
+                table_weight: &table_values,
+                norm_key: &norm_key_values,
+                norm_query: &norm_query_values,
+                norm_conv: &norm_conv_values,
+                conv_weight: &conv_weight_values,
+                seq_slots: &slots,
+                query_lens: &lens,
+                num_slots: 1,
+                hc: 1,
+                hidden: 2,
+                ngram_heads: 1,
+                head_dim: 1,
+                kernel: 2,
+                dilation: 1,
+                eps: 1e-5,
+            },
+            &mut golden_conv,
+        )?;
+        let actual = run_ple_call(&PleCall {
+            ops,
+            ctx,
+            stream,
+            dtype,
+            weights: &weights,
+            conv_state: &conv_state_buffer,
+            tokens,
+            hyper: &hyper,
+            ngram_rows: ngrams,
+            seq_slots: &slots,
+            query_lens: &lens,
+            in_place,
+            label: phase,
+        })?;
+        compare_close(
+            &actual,
+            &expected,
+            dtype,
+            &format!("ple_forward {phase} out"),
+        )?;
+        let actual_conv = download_f32(ctx, stream, &conv_state_buffer, dtype)?;
+        compare_close(
+            &actual_conv,
+            &golden_conv,
+            dtype,
+            &format!("ple_forward {phase} conv_state"),
+        )?;
+
+        let embeddings = gather_table_embeddings(&table_values, ngrams, 1)?;
+        let embedded = run_ple_embedded_call(&PleEmbeddedCall {
+            ops,
+            ctx,
+            stream,
+            dtype,
+            weights: &weights,
+            conv_state: &embedded_state_buffer,
+            tokens,
+            hyper: &hyper,
+            embeddings: &embeddings,
+            seq_slots: &slots,
+            query_lens: &lens,
+            in_place,
+            label: phase,
+        })?;
+        compare_close(
+            &embedded,
+            &expected,
+            dtype,
+            &format!("ple_forward_embedded {phase} out"),
+        )?;
+        let forward: Vec<f64> = actual.iter().map(|&value| value as f64).collect();
+        compare_close(
+            &embedded,
+            &forward,
+            dtype,
+            &format!("ple_forward_embedded vs ple_forward {phase}"),
+        )?;
+        let embedded_conv = download_f32(ctx, stream, &embedded_state_buffer, dtype)?;
+        compare_close(
+            &embedded_conv,
+            &golden_conv,
+            dtype,
+            &format!("ple_forward_embedded {phase} conv_state"),
+        )?;
+    }
+    Ok(())
 }

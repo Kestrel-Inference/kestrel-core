@@ -105,6 +105,12 @@ pub fn decode_ppm(bytes: &[u8]) -> Result<RgbImage> {
         .and_then(|n| n.checked_mul(3))
         .context("PPM sample count overflow")?;
 
+    // Clamp before scaling so an oversized ASCII sample cannot overflow the product.
+    let scale = |sample: usize| {
+        let value = (sample.min(maxval) * 255 + maxval / 2) / maxval;
+        u8::try_from(value).context("scaled PPM sample exceeds one byte")
+    };
+
     match magic {
         b"P6" => {
             if pos >= bytes.len() || !bytes[pos].is_ascii_whitespace() {
@@ -124,8 +130,8 @@ pub fn decode_ppm(bytes: &[u8]) -> Result<RgbImage> {
                 } else {
                     payload[..num_samples]
                         .iter()
-                        .map(|&v| (((v as usize) * 255 + maxval / 2) / maxval).min(255) as u8)
-                        .collect()
+                        .map(|&v| scale(usize::from(v)))
+                        .collect::<Result<_>>()?
                 };
                 RgbImage::new(width, height, data)
             } else {
@@ -142,9 +148,9 @@ pub fn decode_ppm(bytes: &[u8]) -> Result<RgbImage> {
                     .iter()
                     .map(|c| {
                         let v = u16::from_be_bytes([c[0], c[1]]) as usize;
-                        ((v * 255 + maxval / 2) / maxval).min(255) as u8
+                        scale(v)
                     })
-                    .collect();
+                    .collect::<Result<_>>()?;
                 RgbImage::new(width, height, data)
             }
         }
@@ -156,12 +162,7 @@ pub fn decode_ppm(bytes: &[u8]) -> Result<RgbImage> {
             let mut data = Vec::with_capacity(num_samples);
             for _ in 0..num_samples {
                 let v = parse_ppm_usize(bytes, &mut pos, "sample")?;
-                let scaled = if maxval == 255 {
-                    v.min(255) as u8
-                } else {
-                    ((v * 255 + maxval / 2) / maxval).min(255) as u8
-                };
-                data.push(scaled);
+                data.push(scale(v)?);
             }
             RgbImage::new(width, height, data)
         }
