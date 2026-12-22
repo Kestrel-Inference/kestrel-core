@@ -31,7 +31,8 @@ pub use model::{
 };
 pub use runtime::{
     DENSE_QUANT_ENV, DFlash2Draft, DFlash2LoadOptions, DraftBlockProposal, DraftDenseQuant,
-    DraftLoadOptions, DraftRuntime, DraftRuntimeError, DraftTaps, RING_ALIGN, estimate_state_bytes,
+    DraftHeadSubset, DraftLoadOptions, DraftLoadRequest, DraftRuntime, DraftRuntimeError,
+    DraftTaps, DraftVocab, ProposalFilter, ProposalRequest, RING_ALIGN, estimate_state_bytes,
     estimate_state_slot_bytes, estimate_weight_bytes, estimate_workspace_bytes,
 };
 pub use selector::{SamplingParams, SelectorInput, SelectorOutput};

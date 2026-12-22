@@ -16,6 +16,9 @@ use kestrel_weights::{decode_to_f32, dtype_size_bytes};
 use crate::thinking::ThinkingState;
 use crate::types::{EngineError, SamplingParams, ThinkingBudget};
 
+mod distribution;
+pub use distribution::{target_distribution, target_distribution_from_topk};
+
 const SPLITMIX_GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
 const SPLITMIX_MUL_A: u64 = 0xBF58_476D_1CE4_E5B9;
 const SPLITMIX_MUL_B: u64 = 0x94D0_49BB_1331_11EB;
@@ -164,140 +167,6 @@ pub fn argmax_token(logits: &[f32]) -> u32 {
         }
     }
     best_index
-}
-
-/// Exact target distribution matching the canonical sampler filter.
-///
-/// When `forced_token` is set the distribution is a point mass at that token.
-/// Greedy (`temperature <= 0` or NaN) returns a point mass at the argmax.
-/// Otherwise `min_p`, `top_k`, and `top_p` (with boundary probability ties
-/// retained) are applied in canonical order, NaNs excluded, ties broken by
-/// lowest id, and probabilities normalized over the kept support.
-pub fn target_distribution(
-    logits: &[f32],
-    sampling: &SamplingParams,
-    forced_token: Option<u32>,
-) -> TokenDistribution {
-    if let Some(token) = forced_token {
-        return TokenDistribution::delta(token);
-    }
-    if sampling.temperature.is_nan() || sampling.temperature <= 0.0 {
-        return TokenDistribution::delta(argmax_token(logits));
-    }
-    let vocab = logits.len();
-    let mut max_logit = f64::NEG_INFINITY;
-    let mut any_valid = false;
-    for &logit in logits {
-        if logit.is_nan() {
-            continue;
-        }
-        any_valid = true;
-        let value = logit as f64;
-        if value > max_logit {
-            max_logit = value;
-        }
-    }
-    if !any_valid {
-        return TokenDistribution::delta(0);
-    }
-    let temperature = sampling.temperature as f64;
-    let min_p = sampling.min_p as f64;
-    let mut indices = Vec::with_capacity(vocab);
-    let mut probabilities = vec![0.0f64; vocab];
-    let mut sum = 0.0f64;
-    for (index, &logit) in (0..=u32::MAX).zip(logits) {
-        if logit.is_nan() {
-            continue;
-        }
-        let value = logit as f64;
-        let is_max = value >= max_logit;
-        let weight = if is_max {
-            1.0
-        } else if max_logit == f64::INFINITY {
-            0.0
-        } else {
-            ((value - max_logit) / temperature).exp()
-        };
-        if is_max || weight >= min_p {
-            probabilities[index as usize] = weight;
-            sum += weight;
-            indices.push(index);
-        }
-    }
-    if indices.is_empty() || !(sum > 0.0 && sum.is_finite()) {
-        return TokenDistribution::delta(0);
-    }
-    for &index in &indices {
-        probabilities[index as usize] /= sum;
-    }
-    indices.sort_unstable_by(|&left, &right| {
-        probabilities[right as usize]
-            .total_cmp(&probabilities[left as usize])
-            .then_with(|| left.cmp(&right))
-    });
-    truncate_distribution(indices, probabilities, sampling)
-}
-
-fn truncate_distribution(
-    mut indices: Vec<u32>,
-    probabilities: Vec<f64>,
-    sampling: &SamplingParams,
-) -> TokenDistribution {
-    let limit = if sampling.top_k == 0 {
-        indices.len()
-    } else {
-        (sampling.top_k as usize).min(indices.len())
-    };
-    indices.truncate(limit);
-    let kept_sum: f64 = indices
-        .iter()
-        .map(|&index| probabilities[index as usize])
-        .sum();
-    if !kept_sum.is_finite() || kept_sum <= 0.0 {
-        return TokenDistribution::delta(indices[0]);
-    }
-    let mut keep_count = indices.len();
-    if sampling.top_p < 1.0 {
-        let mut cumulative = 0.0f64;
-        let mut boundary = None;
-        for (position, &index) in indices.iter().enumerate() {
-            cumulative += probabilities[index as usize] / kept_sum;
-            if cumulative >= sampling.top_p as f64 {
-                boundary = Some(probabilities[index as usize]);
-                keep_count = position + 1;
-                break;
-            }
-        }
-        if let Some(boundary_probability) = boundary {
-            while keep_count < indices.len()
-                && probabilities[indices[keep_count] as usize] >= boundary_probability
-            {
-                keep_count += 1;
-            }
-        } else {
-            keep_count = indices.len();
-        }
-    }
-    let total_kept: f64 = indices[..keep_count]
-        .iter()
-        .map(|&index| probabilities[index as usize])
-        .sum();
-    if !total_kept.is_finite() || total_kept <= 0.0 {
-        return TokenDistribution::delta(indices[0]);
-    }
-    let mut entries: Vec<(u32, f64)> = indices[..keep_count]
-        .iter()
-        .filter(|&&index| probabilities[index as usize] > 0.0)
-        .map(|&index| (index, probabilities[index as usize] / total_kept))
-        .collect();
-    if entries.is_empty() {
-        return TokenDistribution::delta(indices[0]);
-    }
-    entries.sort_unstable_by_key(|&(id, _)| id);
-    TokenDistribution {
-        ids: entries.iter().map(|&(id, _)| id).collect(),
-        probs: entries.iter().map(|&(_, prob)| prob).collect(),
-    }
 }
 
 /// Normalizes selector proposal probabilities and aggregates duplicate ids.
@@ -521,6 +390,113 @@ pub fn verify_speculative_rows(
     Ok(SpeculativeVerifyOutcome {
         accepted: proposal_count,
         output_token: target.sample(u_bonus),
+    })
+}
+
+/// Borrowed draft proposal arrays for sparse target verification.
+pub struct SparseProposalBlock<'a> {
+    pub proposals: &'a [u32],
+    pub candidate_ids: &'a [u32],
+    pub q_probs: &'a [f32],
+    pub top_k: usize,
+}
+
+/// Evaluates a speculative verify block from precomputed raw target
+/// distributions (one per verify row, including the bonus row).
+///
+/// This is the sparse-logit counterpart of [`verify_speculative_rows`]: the
+/// caller may build each raw distribution from a backend top-k result via
+/// [`target_distribution_from_topk`] instead of downloading full logits rows.
+/// Forced-close rows still override the raw target with a point mass, and the
+/// thinking probe advances exactly along accepted proposals, so the result
+/// matches [`verify_speculative_rows`] bit-for-bit when the distributions
+/// match.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Verification aligns target rows with draft candidates and per-request sampling state"
+)]
+pub fn verify_speculative_rows_with_targets(
+    targets: &[TokenDistribution],
+    thinking: &ThinkingState,
+    thinking_budget: Option<ThinkingBudget>,
+    seed: u64,
+    output_len: usize,
+    proposal_block: &SparseProposalBlock<'_>,
+) -> Result<SpeculativeVerifyOutcome, EngineError> {
+    let SparseProposalBlock {
+        proposals,
+        candidate_ids,
+        q_probs,
+        top_k,
+    } = *proposal_block;
+    let verify_len = targets.len();
+    if verify_len == 0 {
+        return Err(EngineError::InvalidArgument(
+            "speculative verify length must be positive".to_string(),
+        ));
+    }
+    let proposal_count = verify_len - 1;
+    if proposals.len() < proposal_count {
+        return Err(EngineError::InvalidArgument(format!(
+            "proposal block has {} rows for {proposal_count} required",
+            proposals.len()
+        )));
+    }
+    if proposal_count > 0 && top_k == 0 {
+        return Err(EngineError::InvalidArgument(
+            "proposal selector top_k must be positive".to_string(),
+        ));
+    }
+    let required_q = proposal_count.checked_mul(top_k).ok_or_else(|| {
+        EngineError::InvalidArgument("proposal q length overflows usize".to_string())
+    })?;
+    if candidate_ids.len() < required_q || q_probs.len() < required_q {
+        return Err(EngineError::InvalidArgument(format!(
+            "proposal candidate/q lengths {}/{} are smaller than {required_q}",
+            candidate_ids.len(),
+            q_probs.len()
+        )));
+    }
+    let mut probe = *thinking;
+    for (row, &draft_token) in proposals.iter().take(proposal_count).enumerate() {
+        let forced = probe.forced_token(thinking_budget);
+        let forced_distribution;
+        let target = match forced {
+            Some(token) => {
+                forced_distribution = TokenDistribution::delta(token);
+                &forced_distribution
+            }
+            None => &targets[row],
+        };
+        let q_start = row * top_k;
+        let q_end = q_start + top_k;
+        let proposal =
+            proposal_distribution(&candidate_ids[q_start..q_end], &q_probs[q_start..q_end])?;
+        let u_accept = accept_uniform(seed, output_len, row);
+        if accept_proposal(target, &proposal, draft_token, u_accept) {
+            probe.observe(thinking_budget, draft_token);
+            continue;
+        }
+        let u_res = residual_uniform(seed, output_len, row);
+        let correction = rejection_token(target, &proposal, u_res);
+        return Ok(SpeculativeVerifyOutcome {
+            accepted: row,
+            output_token: correction,
+        });
+    }
+    let forced = probe.forced_token(thinking_budget);
+    let forced_distribution;
+    let bonus_target = match forced {
+        Some(token) => {
+            forced_distribution = TokenDistribution::delta(token);
+            &forced_distribution
+        }
+        None => &targets[proposal_count],
+    };
+    let u_bonus = bonus_uniform(seed, output_len, proposal_count);
+    Ok(SpeculativeVerifyOutcome {
+        accepted: proposal_count,
+        output_token: bonus_target.sample(u_bonus),
     })
 }
 

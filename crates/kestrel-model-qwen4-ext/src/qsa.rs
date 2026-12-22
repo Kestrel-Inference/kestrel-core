@@ -7,9 +7,10 @@ use kestrel_backend::{
 };
 
 use crate::{
-    KESTREL_QSA_INDEXER_FLAG_INTERLEAVED, KESTREL_QWEN4_QSA_EXT_NAME,
-    KESTREL_QWEN4_QSA_EXT_V1_SIZE, KESTREL_QWEN4_QSA_EXT_VERSION, KestrelQsaAttentionArgs,
-    KestrelQsaIndexerArgs, KestrelQwen4QsaExtensionV1,
+    KESTREL_QSA_INDEXER_FLAG_INTERLEAVED, KESTREL_QWEN4_FLAG_INPUTS_PREVALIDATED,
+    KESTREL_QWEN4_QSA_EXT_NAME, KESTREL_QWEN4_QSA_EXT_V1_SIZE, KESTREL_QWEN4_QSA_EXT_VERSION,
+    KestrelQsaAttentionArgs, KestrelQsaIndexerArgs, KestrelQwen4QsaExtensionV1,
+    prevalidated_flag_rejected,
 };
 
 /// Safe mirror of `KestrelQsaIndexerArgs`: sparse QSA indexer state update,
@@ -88,6 +89,34 @@ impl Qwen4QsaOps {
         stream: &Stream,
         args: &QsaIndexerArgs<'_>,
     ) -> Result<(), BackendError> {
+        self.qsa_indexer_with_flags(context, stream, args, false)
+    }
+
+    /// Sparse QSA indexer with caller-prevalidated metadata.
+    ///
+    /// The caller asserts every `positions` entry is `< cos_sin_cache.shape[0]`,
+    /// `seq_slots` entries are `< pooled_keys.shape[0]` and distinct, each
+    /// sequence has `query_len <= seq_len` with `query_lens` summing to `q.shape[0]`,
+    /// `floor(seq_len / compress_ratio) <= pooled_keys.shape[1]`, and
+    /// `tail_group_start_pos[slot] < cos_sin_cache.shape[0]` whenever the prior
+    /// tail is nonempty. Backends that reject the prevalidated flag bit retry
+    /// once with that bit cleared.
+    pub fn qsa_indexer_prevalidated(
+        &self,
+        context: &Context,
+        stream: &Stream,
+        args: &QsaIndexerArgs<'_>,
+    ) -> Result<(), BackendError> {
+        self.qsa_indexer_with_flags(context, stream, args, true)
+    }
+
+    fn qsa_indexer_with_flags(
+        &self,
+        context: &Context,
+        stream: &Stream,
+        args: &QsaIndexerArgs<'_>,
+        prevalidated: bool,
+    ) -> Result<(), BackendError> {
         context.validate_stream(stream)?;
         validate_views(
             context,
@@ -131,11 +160,27 @@ impl Qwen4QsaOps {
         } else {
             0
         };
+        if prevalidated {
+            raw.flags |= KESTREL_QWEN4_FLAG_INPUTS_PREVALIDATED;
+        }
         let call = require_qsa_fn(self.table.qsa_indexer, "qsa_indexer")?;
         // SAFETY: context/stream and all tensor handles belong to the same live context
         // and remain alive for this call; raw is initialized on the stack.
         let status = unsafe { call(context.raw_handle(), stream.raw_handle(), &raw) };
-        check_backend_status("qsa_indexer", status)
+        let result = check_backend_status("qsa_indexer", status);
+        if !prevalidated {
+            return result;
+        }
+        match result {
+            Ok(()) => Ok(()),
+            Err(error) if prevalidated_flag_rejected(&error) => {
+                raw.flags &= !KESTREL_QWEN4_FLAG_INPUTS_PREVALIDATED;
+                // SAFETY: same live context/stream and handles; raw stays initialized.
+                let status = unsafe { call(context.raw_handle(), stream.raw_handle(), &raw) };
+                check_backend_status("qsa_indexer", status)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub fn qsa_attention(
@@ -143,6 +188,32 @@ impl Qwen4QsaOps {
         context: &Context,
         stream: &Stream,
         args: &QsaAttentionArgs<'_>,
+    ) -> Result<(), BackendError> {
+        self.qsa_attention_with_flags(context, stream, args, false)
+    }
+
+    /// Sparse QSA paged attention with caller-prevalidated metadata.
+    ///
+    /// The caller asserts, for every sequence, `query_len <= seq_len`,
+    /// `query_lens` sum to `q.shape[0]`, `seq_len <= block_table.shape[1] *
+    /// block_size`, and every block-table entry used by `seq_len` is in
+    /// `[0, k_cache.shape[0])`. Backends that reject the prevalidated flag bit
+    /// retry once with `flags = 0`.
+    pub fn qsa_attention_prevalidated(
+        &self,
+        context: &Context,
+        stream: &Stream,
+        args: &QsaAttentionArgs<'_>,
+    ) -> Result<(), BackendError> {
+        self.qsa_attention_with_flags(context, stream, args, true)
+    }
+
+    fn qsa_attention_with_flags(
+        &self,
+        context: &Context,
+        stream: &Stream,
+        args: &QsaAttentionArgs<'_>,
+        prevalidated: bool,
     ) -> Result<(), BackendError> {
         context.validate_stream(stream)?;
         validate_views(
@@ -172,11 +243,27 @@ impl Qwen4QsaOps {
         raw.num_kv_heads = args.num_kv_heads;
         raw.head_dim = args.head_dim;
         raw.block_size = args.block_size;
+        if prevalidated {
+            raw.flags = KESTREL_QWEN4_FLAG_INPUTS_PREVALIDATED;
+        }
         let call = require_qsa_fn(self.table.qsa_attention, "qsa_attention")?;
         // SAFETY: context/stream and all tensor handles belong to the same live context
         // and remain alive for this call; raw is initialized on the stack.
         let status = unsafe { call(context.raw_handle(), stream.raw_handle(), &raw) };
-        check_backend_status("qsa_attention", status)
+        let result = check_backend_status("qsa_attention", status);
+        if !prevalidated {
+            return result;
+        }
+        match result {
+            Ok(()) => Ok(()),
+            Err(error) if prevalidated_flag_rejected(&error) => {
+                raw.flags = 0;
+                // SAFETY: same live context/stream and handles; raw stays initialized.
+                let status = unsafe { call(context.raw_handle(), stream.raw_handle(), &raw) };
+                check_backend_status("qsa_attention", status)
+            }
+            Err(error) => Err(error),
+        }
     }
 }
 

@@ -15,7 +15,7 @@ pub(super) struct DraftWindow {
     pub(super) ring_size: usize,
 }
 
-pub(crate) const CONTEXT_CHUNK: usize = 64;
+pub(crate) const CONTEXT_CHUNK: usize = 256;
 const METADATA_ALIGN: u64 = 256;
 const METADATA_WORD_SIZE: usize = 4;
 const METADATA_WORD_BYTES: u64 = METADATA_WORD_SIZE as u64;

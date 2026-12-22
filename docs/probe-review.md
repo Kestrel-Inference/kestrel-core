@@ -1,6 +1,6 @@
 # Clippy 额外探针复核记录
 
-七个 Rust 仓的生产目标共 42 项。参数过多 10 项，可能截断的转换 32 项。认知复杂度、函数行数、浮点比较、引用计数指针克隆和冗余克隆均为零。复查命令见[交付说明](delivery.md)。
+七个 Rust 仓的生产目标共 42 项。参数过多 10 项，可能截断的转换 33 项。认知复杂度、函数行数、浮点比较、引用计数指针克隆和冗余克隆均为零。复查命令见[交付说明](delivery.md)。
 
 模型和 CPU 插件的独立构建依赖核心标签 `v1.0.0`，联调使用核心工作树。下表十个参数例外是两种构建共用的 Rust 接口。直接改签名会使同一调用方无法同时编译。下一次更新核心依赖时应一起迁移调用方和配置类型。这些 Rust 签名不属于 C ABI。
 
@@ -8,7 +8,7 @@
 
 转换逐处列出行号，重复行号表示同一行有多个转换。核心路径相对 `crates/`，其他路径相对各仓根目录。复核时比对调用方、取值范围与舍入时机。计数上限只能发现数量增加，不能发现等量替换。
 
-## kestrel-core（27 项）
+## kestrel-core（28 项）
 
 | 位置 | 探针与行号 | 保留条件和复核依据 |
 |---|---|---|
@@ -21,6 +21,7 @@
 | `kestrel-dflash2/src/runtime/context.rs` · `append_context_taps` | 参数 13 | Glimmer 和 Qwen4 都追加目标层隐状态，需分别指定源行、目标槽及绝对位置 |
 | `kestrel-dflash2/src/runtime/forward.rs` · `propose_block` | 参数 16 | Glimmer 和 Qwen4 提案时借用目标嵌入和输出头，并按块传入温度和随机数 |
 | `kestrel-dflash2/src/runtime/mod.rs` · `load_with_prefix_slots_and_options` | 参数 118 | Glimmer 和 Qwen4 共用显式指定前缀槽和量化选项的草稿加载入口，两者共同决定持久分配 |
+| `kestrel-dflash2/src/runtime/filter.rs` · `resample_row` | 转换 129 | 归一化后的 proposal 概率在 (0, 1] 内写回 FP32 `q_probs`，与 selector 输出的概率精度一致；截断后重新采样仍返回同一分布 |
 | `kestrel-engine/src/sampling.rs` · `sample_rows` | 参数 54 | Glimmer 和 Qwen35 对每行提供独立采样参数，CPU 插件测试也调用此入口 |
 | `kestrel-engine/src/sampling.rs` · `sample_active` | 参数 99 | Qwen4 预填充和生成使用活跃请求编号映射 logits 行与各自采样种子 |
 | `kestrel-engine/src/sampling.rs` · `sample_repeated` | 参数 164 | Glimmer 和 Qwen4 推测解码重复使用一组采样参数，行数与随机种子独立传递 |

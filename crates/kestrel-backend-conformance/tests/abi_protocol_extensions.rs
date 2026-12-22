@@ -378,8 +378,9 @@ fn query_extension_v2_protocol() {
 #[ignore = "requires built plugin cdylib; run kestrel conformance"]
 fn ple_forward_embedded_extension_protocol() {
     use kestrel_model_qwen4_ext::{
-        KESTREL_QWEN4_OPS_EXT_NAME, KESTREL_QWEN4_OPS_EXT_VERSION, KestrelPleEmbeddedArgs,
-        KestrelQwen4OpsExtensionV1,
+        KESTREL_QWEN4_FLAG_INPUTS_PREVALIDATED, KESTREL_QWEN4_OPS_EXT_NAME,
+        KESTREL_QWEN4_OPS_EXT_VERSION, KestrelGdnCoreArgs, KestrelPleEmbeddedArgs,
+        KestrelPleForwardArgs, KestrelQwen4OpsExtensionV1,
     };
 
     let symbols = Symbols::load(&common::resolve_plugin_path());
@@ -432,6 +433,130 @@ fn ple_forward_embedded_extension_protocol() {
         unsafe { embedded(context, stream, &args) },
         KESTREL_ERR_INVALID_ARG,
         "ple embedded args flags"
+    );
+    args.flags = KESTREL_QWEN4_FLAG_INPUTS_PREVALIDATED | 1;
+    assert_eq!(
+        unsafe { embedded(context, stream, &args) },
+        KESTREL_ERR_INVALID_ARG,
+        "ple embedded unknown flag bits with prevalidated"
+    );
+    args.flags = KESTREL_QWEN4_FLAG_INPUTS_PREVALIDATED;
+    assert_eq!(
+        unsafe { embedded(context, stream, &args) },
+        KESTREL_ERR_INVALID_ARG,
+        "prevalidated ple embedded still validates views"
+    );
+
+    let ple_forward = table.ple_forward.expect("qwen4.ops ple_forward entry");
+    let mut ple_args = KestrelPleForwardArgs::new();
+    assert_eq!(
+        unsafe { ple_forward(context, stream, &ple_args) },
+        KESTREL_ERR_INVALID_ARG,
+        "empty ple forward args"
+    );
+    ple_args.flags = 1;
+    assert_eq!(
+        unsafe { ple_forward(context, stream, &ple_args) },
+        KESTREL_ERR_INVALID_ARG,
+        "ple forward args flags"
+    );
+    ple_args.flags = KESTREL_QWEN4_FLAG_INPUTS_PREVALIDATED | 1;
+    assert_eq!(
+        unsafe { ple_forward(context, stream, &ple_args) },
+        KESTREL_ERR_INVALID_ARG,
+        "ple forward unknown flag bits with prevalidated"
+    );
+    ple_args.flags = KESTREL_QWEN4_FLAG_INPUTS_PREVALIDATED;
+    assert_eq!(
+        unsafe { ple_forward(context, stream, &ple_args) },
+        KESTREL_ERR_INVALID_ARG,
+        "prevalidated ple forward still validates views"
+    );
+
+    let gdn_core = table.gdn_core.expect("qwen4.ops gdn_core entry");
+    let mut gdn_args = KestrelGdnCoreArgs::new();
+    assert_eq!(
+        unsafe { gdn_core(context, stream, &gdn_args) },
+        KESTREL_ERR_INVALID_ARG,
+        "empty gdn core args"
+    );
+    gdn_args.flags = KESTREL_QWEN4_FLAG_INPUTS_PREVALIDATED | 4;
+    assert_eq!(
+        unsafe { gdn_core(context, stream, &gdn_args) },
+        KESTREL_ERR_INVALID_ARG,
+        "gdn core unknown flag bits with prevalidated"
+    );
+    gdn_args.flags = KESTREL_QWEN4_FLAG_INPUTS_PREVALIDATED;
+    assert_eq!(
+        unsafe { gdn_core(context, stream, &gdn_args) },
+        KESTREL_ERR_INVALID_ARG,
+        "prevalidated gdn core still validates views"
+    );
+
+    assert_eq!(unsafe { stream_destroy(stream) }, KESTREL_OK);
+    assert_eq!(unsafe { context_destroy(context) }, KESTREL_OK);
+    assert_eq!(unsafe { release(plugin) }, KESTREL_OK);
+}
+
+#[test]
+#[ignore = "requires built plugin cdylib; run kestrel conformance"]
+fn rope_and_kv_write_flag_protocol() {
+    let symbols = Symbols::load(&common::resolve_plugin_path());
+    let info = symbols.query_info();
+    let (plugin, api) = symbols.open_plugin(&info);
+    let context_create = api.context_create.expect("context_create");
+    let context_destroy = api.context_destroy.expect("context_destroy");
+    let stream_create = api.stream_create.expect("stream_create");
+    let stream_destroy = api.stream_destroy.expect("stream_destroy");
+    let rope = api.rope.expect("rope");
+    let kv_cache_write = api.kv_cache_write.expect("kv_cache_write");
+    let release = api.plugin_release.expect("plugin_release");
+    let mut context = ptr::null_mut();
+    assert_eq!(
+        unsafe { context_create(plugin, 0, &mut context) },
+        KESTREL_OK
+    );
+    let mut stream = ptr::null_mut();
+    assert_eq!(unsafe { stream_create(context, &mut stream) }, KESTREL_OK);
+
+    let mut rope_args = KestrelRopeArgs::new();
+    rope_args.flags = 1 << 3;
+    assert_eq!(
+        unsafe { rope(context, stream, &rope_args) },
+        KESTREL_ERR_UNSUPPORTED,
+        "rope unknown flag bit"
+    );
+    rope_args.flags = KESTREL_ROPE_FLAG_INPUTS_PREVALIDATED | (1 << 3);
+    assert_eq!(
+        unsafe { rope(context, stream, &rope_args) },
+        KESTREL_ERR_UNSUPPORTED,
+        "rope unknown flag bit with prevalidated"
+    );
+    rope_args.flags = KESTREL_ROPE_FLAG_INPUTS_PREVALIDATED;
+    let status = unsafe { rope(context, stream, &rope_args) };
+    assert!(
+        status == KESTREL_ERR_INVALID_ARG || status == KESTREL_ERR_UNSUPPORTED,
+        "prevalidated rope must reject empty views (got {status})"
+    );
+
+    let mut kv_args = KestrelKvWriteArgs::new();
+    kv_args.flags = 1;
+    assert_eq!(
+        unsafe { kv_cache_write(context, stream, &kv_args) },
+        KESTREL_ERR_UNSUPPORTED,
+        "kv_write bit0 is reserved"
+    );
+    kv_args.flags = KESTREL_KV_WRITE_FLAG_INPUTS_PREVALIDATED | 1;
+    assert_eq!(
+        unsafe { kv_cache_write(context, stream, &kv_args) },
+        KESTREL_ERR_UNSUPPORTED,
+        "kv_write reserved bit0 with prevalidated"
+    );
+    kv_args.flags = KESTREL_KV_WRITE_FLAG_INPUTS_PREVALIDATED;
+    let status = unsafe { kv_cache_write(context, stream, &kv_args) };
+    assert!(
+        status == KESTREL_ERR_INVALID_ARG || status == KESTREL_ERR_UNSUPPORTED,
+        "prevalidated kv_write must reject empty views (got {status})"
     );
 
     assert_eq!(unsafe { stream_destroy(stream) }, KESTREL_OK);

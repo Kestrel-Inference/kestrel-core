@@ -76,7 +76,8 @@ pub(crate) fn rope(plugin: &Plugin, dtypes: &[u32]) -> Result<String, String> {
 }
 
 fn run_rope_dtype(ctx: &Context, stream: &Stream, dtype: u32) -> Result<(), String> {
-    for interleaved in [false, true] {
+    for (interleaved, prevalidated) in [(false, false), (true, false), (false, true), (true, true)]
+    {
         let q_buffer = upload_f32(ctx, stream, &ROPE_Q, dtype)?;
         let k_buffer = upload_f32(ctx, stream, &ROPE_K, dtype)?;
         let positions_buffer = upload_bytes(ctx, stream, &encode_u32(&ROPE_POSITIONS))?;
@@ -99,18 +100,24 @@ fn run_rope_dtype(ctx: &Context, stream: &Stream, dtype: u32) -> Result<(), Stri
                 KESTREL_DTYPE_F32,
                 &[ROPE_CACHE_ROWS, ROPE_ROTARY_DIM as u64],
             )?;
-            ctx.rope(
-                stream,
-                &RopeArgs {
-                    q: q_view,
-                    k: Some(k_view),
-                    positions: positions_view,
-                    cos_sin_cache: cache_view,
-                    rotary_dim: ROPE_ROTARY_DIM,
-                    interleaved,
-                },
-            )
-            .map_err(|error| format!("rope(interleaved={interleaved}) failed: {error}"))?;
+            let args = RopeArgs {
+                q: q_view,
+                k: Some(k_view),
+                positions: positions_view,
+                cos_sin_cache: cache_view,
+                rotary_dim: ROPE_ROTARY_DIM,
+                interleaved,
+            };
+            let result = if prevalidated {
+                ctx.rope_prevalidated(stream, &args)
+            } else {
+                ctx.rope(stream, &args)
+            };
+            result.map_err(|error| {
+                format!(
+                    "rope(interleaved={interleaved}, prevalidated={prevalidated}) failed: {error}"
+                )
+            })?;
         }
         sync(stream)?;
         let q_actual = download_f32(ctx, stream, &q_buffer, dtype)?;
@@ -242,6 +249,40 @@ fn run_kv_cache_dtype(ctx: &Context, stream: &Stream, dtype: u32) -> Result<(), 
     let expected_v_f64: Vec<f64> = expected_v.iter().map(|&value| value as f64).collect();
     compare_close(&actual_k, &expected_k_f64, dtype, "kv_cache_write k_cache")?;
     compare_close(&actual_v, &expected_v_f64, dtype, "kv_cache_write v_cache")?;
+
+    let k_cache_pre = upload_f32(ctx, stream, &zeros, dtype)?;
+    let v_cache_pre = upload_f32(ctx, stream, &zeros, dtype)?;
+    {
+        let k_cache_view = dense_view(&k_cache_pre, dtype, &KV_CACHE_SHAPE)?;
+        let v_cache_view = dense_view(&v_cache_pre, dtype, &KV_CACHE_SHAPE)?;
+        let k_view = dense_view(&k_buffer, dtype, &[3, 1, 4])?;
+        let v_view = dense_view(&v_buffer, dtype, &[3, 1, 4])?;
+        let slots_view = dense_view(&slots_buffer, KESTREL_DTYPE_INT32, &[3])?;
+        ctx.kv_cache_write_prevalidated(
+            stream,
+            &KvCacheWriteArgs {
+                k_cache: k_cache_view,
+                v_cache: v_cache_view,
+                k: k_view,
+                v: v_view,
+                slot_mapping: slots_view,
+            },
+        )
+        .map_err(|error| format!("kv_cache_write_prevalidated failed: {error}"))?;
+    }
+    sync(stream)?;
+    compare_close(
+        &download_f32(ctx, stream, &k_cache_pre, dtype)?,
+        &expected_k_f64,
+        dtype,
+        "kv_cache_write_prevalidated k_cache",
+    )?;
+    compare_close(
+        &download_f32(ctx, stream, &v_cache_pre, dtype)?,
+        &expected_v_f64,
+        dtype,
+        "kv_cache_write_prevalidated v_cache",
+    )?;
     Ok(())
 }
 

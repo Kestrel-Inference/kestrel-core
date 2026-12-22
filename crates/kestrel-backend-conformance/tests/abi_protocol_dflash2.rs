@@ -8,8 +8,8 @@ use core::ptr;
 use kestrel_backend_abi::*;
 use kestrel_model_dflash2_ext::{
     KESTREL_DFLASH2_EXT_NAME, KESTREL_DFLASH2_EXT_V1_SIZE, KESTREL_DFLASH2_EXT_VERSION,
-    KestrelDflash2AttentionArgs, KestrelDflash2ConvArgs, KestrelDflash2ExtensionV1,
-    KestrelDflash2SelectorArgs,
+    KESTREL_DFLASH2_FLAG_INPUTS_PREVALIDATED, KestrelDflash2AttentionArgs, KestrelDflash2ConvArgs,
+    KestrelDflash2ExtensionV1, KestrelDflash2SelectorArgs,
 };
 
 use common::Symbols;
@@ -132,6 +132,18 @@ fn dflash2_ops_protocol() {
         KESTREL_ERR_INVALID_ARG,
         "dflash2 attention flags"
     );
+    attention_args.flags = KESTREL_DFLASH2_FLAG_INPUTS_PREVALIDATED | 1;
+    assert_eq!(
+        unsafe { attention(context, stream, &attention_args) },
+        KESTREL_ERR_INVALID_ARG,
+        "dflash2 attention unknown flag bits"
+    );
+    attention_args.flags = KESTREL_DFLASH2_FLAG_INPUTS_PREVALIDATED;
+    assert_eq!(
+        unsafe { attention(context, stream, &attention_args) },
+        KESTREL_ERR_INVALID_ARG,
+        "prevalidated dflash2 attention still validates views"
+    );
 
     assert_eq!(
         unsafe { topk(context, stream, ptr::null()) },
@@ -179,6 +191,18 @@ fn dflash2_ops_protocol() {
         unsafe { selector(context, stream, &selector_args) },
         KESTREL_ERR_INVALID_ARG,
         "dflash2 selector flags"
+    );
+    selector_args.flags = KESTREL_DFLASH2_FLAG_INPUTS_PREVALIDATED | 1;
+    assert_eq!(
+        unsafe { selector(context, stream, &selector_args) },
+        KESTREL_ERR_INVALID_ARG,
+        "dflash2 selector unknown flag bits"
+    );
+    selector_args.flags = KESTREL_DFLASH2_FLAG_INPUTS_PREVALIDATED;
+    assert_eq!(
+        unsafe { selector(context, stream, &selector_args) },
+        KESTREL_ERR_INVALID_ARG,
+        "prevalidated dflash2 selector still validates views"
     );
 
     assert_eq!(unsafe { stream_destroy(stream) }, KESTREL_OK);

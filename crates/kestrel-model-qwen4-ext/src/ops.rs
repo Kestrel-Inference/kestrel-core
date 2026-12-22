@@ -9,10 +9,11 @@ use kestrel_backend::{
 use kestrel_backend_abi::{KestrelPreparedWeight, KestrelTensorView, empty_tensor_view};
 
 use crate::{
-    KESTREL_GDN_FLAG_SIGMOID_GATE, KESTREL_QWEN4_OPS_EXT_NAME, KESTREL_QWEN4_OPS_EXT_V1_SIZE,
-    KESTREL_QWEN4_OPS_EXT_VERSION, KestrelGdnCoreArgs, KestrelHyperConnectionPostArgs,
-    KestrelHyperConnectionPreArgs, KestrelPleEmbeddedArgs, KestrelPleForwardArgs,
-    KestrelQwen4OpsExtensionV1,
+    KESTREL_GDN_FLAG_SIGMOID_GATE, KESTREL_QWEN4_FLAG_INPUTS_PREVALIDATED,
+    KESTREL_QWEN4_OPS_EXT_NAME, KESTREL_QWEN4_OPS_EXT_V1_SIZE, KESTREL_QWEN4_OPS_EXT_VERSION,
+    KestrelGdnCoreArgs, KestrelHyperConnectionPostArgs, KestrelHyperConnectionPreArgs,
+    KestrelPleEmbeddedArgs, KestrelPleForwardArgs, KestrelQwen4OpsExtensionV1,
+    prevalidated_flag_rejected,
 };
 
 #[derive(Debug)]
@@ -142,6 +143,30 @@ impl Qwen4Ops {
         stream: &Stream,
         args: &GdnCoreArgs<'_>,
     ) -> Result<(), BackendError> {
+        self.gdn_core_with_flags(context, stream, args, false)
+    }
+
+    /// GatedDeltaNet core with caller-prevalidated `seq_slots`/`query_lens`.
+    ///
+    /// The caller asserts each `seq_slots` entry is `< conv_state.shape[0]`,
+    /// entries are distinct, and `query_lens` sum to `qkv.shape[0]`. Backends
+    /// that reject the prevalidated flag bit retry once with that bit cleared.
+    pub fn gdn_core_prevalidated(
+        &self,
+        context: &Context,
+        stream: &Stream,
+        args: &GdnCoreArgs<'_>,
+    ) -> Result<(), BackendError> {
+        self.gdn_core_with_flags(context, stream, args, true)
+    }
+
+    fn gdn_core_with_flags(
+        &self,
+        context: &Context,
+        stream: &Stream,
+        args: &GdnCoreArgs<'_>,
+        prevalidated: bool,
+    ) -> Result<(), BackendError> {
         context.validate_stream(stream)?;
         validate_views(
             context,
@@ -187,11 +212,27 @@ impl Qwen4Ops {
         } else {
             0
         };
+        if prevalidated {
+            raw.flags |= KESTREL_QWEN4_FLAG_INPUTS_PREVALIDATED;
+        }
         let call = require_ops_fn(self.table.gdn_core, "gdn_core")?;
         // SAFETY: context/stream and all tensor/weight handles belong to the same live
         // context and remain alive for this call; raw is initialized on the stack.
         let status = unsafe { call(context.raw_handle(), stream.raw_handle(), &raw) };
-        check_backend_status("gdn_core", status)
+        let result = check_backend_status("gdn_core", status);
+        if !prevalidated {
+            return result;
+        }
+        match result {
+            Ok(()) => Ok(()),
+            Err(error) if prevalidated_flag_rejected(&error) => {
+                raw.flags &= !KESTREL_QWEN4_FLAG_INPUTS_PREVALIDATED;
+                // SAFETY: same live context/stream and handles; raw stays initialized.
+                let status = unsafe { call(context.raw_handle(), stream.raw_handle(), &raw) };
+                check_backend_status("gdn_core", status)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub fn hyper_connection_pre(
@@ -263,6 +304,31 @@ impl Qwen4Ops {
         stream: &Stream,
         args: &PleForwardArgs<'_>,
     ) -> Result<(), BackendError> {
+        self.ple_forward_with_flags(context, stream, args, false)
+    }
+
+    /// PLE forward with caller-prevalidated metadata.
+    ///
+    /// The caller asserts each `seq_slots` entry is `< conv_state.shape[0]`,
+    /// entries are distinct, `query_lens` sum to `hyper.shape[0]`, and every
+    /// `ngram_rows` entry is `< table_weight` rows. Backends that reject the
+    /// prevalidated flag bit retry once with `flags = 0`.
+    pub fn ple_forward_prevalidated(
+        &self,
+        context: &Context,
+        stream: &Stream,
+        args: &PleForwardArgs<'_>,
+    ) -> Result<(), BackendError> {
+        self.ple_forward_with_flags(context, stream, args, true)
+    }
+
+    fn ple_forward_with_flags(
+        &self,
+        context: &Context,
+        stream: &Stream,
+        args: &PleForwardArgs<'_>,
+        prevalidated: bool,
+    ) -> Result<(), BackendError> {
         context.validate_stream(stream)?;
         validate_views(
             context,
@@ -303,11 +369,27 @@ impl Qwen4Ops {
         raw.head_dim_per_ngram = args.head_dim_per_ngram;
         raw.ple_conv_kernel = args.ple_conv_kernel;
         raw.conv_dilation = args.conv_dilation;
+        if prevalidated {
+            raw.flags = KESTREL_QWEN4_FLAG_INPUTS_PREVALIDATED;
+        }
         let call = require_ops_fn(self.table.ple_forward, "ple_forward")?;
         // SAFETY: context/stream and all tensor/weight handles belong to the same live
         // context and remain alive for this call; raw is initialized on the stack.
         let status = unsafe { call(context.raw_handle(), stream.raw_handle(), &raw) };
-        check_backend_status("ple_forward", status)
+        let result = check_backend_status("ple_forward", status);
+        if !prevalidated {
+            return result;
+        }
+        match result {
+            Ok(()) => Ok(()),
+            Err(error) if prevalidated_flag_rejected(&error) => {
+                raw.flags = 0;
+                // SAFETY: same live context/stream and handles; raw stays initialized.
+                let status = unsafe { call(context.raw_handle(), stream.raw_handle(), &raw) };
+                check_backend_status("ple_forward", status)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub fn ple_forward_embedded(
@@ -315,6 +397,31 @@ impl Qwen4Ops {
         context: &Context,
         stream: &Stream,
         args: &PleEmbeddedArgs<'_>,
+    ) -> Result<(), BackendError> {
+        self.ple_forward_embedded_with_flags(context, stream, args, false)
+    }
+
+    /// PLE forward over host-gathered embeddings with caller-prevalidated
+    /// metadata.
+    ///
+    /// The caller asserts each `seq_slots` entry is `< conv_state.shape[0]`,
+    /// entries are distinct, and `query_lens` sum to `hyper.shape[0]`. Backends
+    /// that reject the prevalidated flag bit retry once with `flags = 0`.
+    pub fn ple_forward_embedded_prevalidated(
+        &self,
+        context: &Context,
+        stream: &Stream,
+        args: &PleEmbeddedArgs<'_>,
+    ) -> Result<(), BackendError> {
+        self.ple_forward_embedded_with_flags(context, stream, args, true)
+    }
+
+    fn ple_forward_embedded_with_flags(
+        &self,
+        context: &Context,
+        stream: &Stream,
+        args: &PleEmbeddedArgs<'_>,
+        prevalidated: bool,
     ) -> Result<(), BackendError> {
         context.validate_stream(stream)?;
         validate_views(
@@ -353,11 +460,27 @@ impl Qwen4Ops {
         raw.ple_embed_dim = args.ple_embed_dim;
         raw.ple_conv_kernel = args.ple_conv_kernel;
         raw.conv_dilation = args.conv_dilation;
+        if prevalidated {
+            raw.flags = KESTREL_QWEN4_FLAG_INPUTS_PREVALIDATED;
+        }
         let call = require_ops_fn(self.table.ple_forward_embedded, "ple_forward_embedded")?;
         // SAFETY: context/stream and all tensor/weight handles belong to the same live
         // context and remain alive for this call; raw is initialized on the stack.
         let status = unsafe { call(context.raw_handle(), stream.raw_handle(), &raw) };
-        check_backend_status("ple_forward_embedded", status)
+        let result = check_backend_status("ple_forward_embedded", status);
+        if !prevalidated {
+            return result;
+        }
+        match result {
+            Ok(()) => Ok(()),
+            Err(error) if prevalidated_flag_rejected(&error) => {
+                raw.flags = 0;
+                // SAFETY: same live context/stream and handles; raw stays initialized.
+                let status = unsafe { call(context.raw_handle(), stream.raw_handle(), &raw) };
+                check_backend_status("ple_forward_embedded", status)
+            }
+            Err(error) => Err(error),
+        }
     }
 }
 

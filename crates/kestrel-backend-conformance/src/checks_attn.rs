@@ -117,6 +117,7 @@ struct AttentionCall<'a> {
     query_lens: Option<&'a [u32]>,
     sliding_window: i32,
     decode: bool,
+    prevalidated: bool,
     label: &'a str,
 }
 
@@ -163,10 +164,15 @@ fn run_attention_call(call: &AttentionCall<'_>) -> Result<Vec<f32>, String> {
             block_size: fixture_dim(BLOCK_SIZE),
             causal: true,
         };
-        let result = if call.decode {
-            call.ctx.paged_attention_decode(call.stream, &args)
-        } else {
-            call.ctx.paged_attention_prefill(call.stream, &args)
+        let result = match (call.decode, call.prevalidated) {
+            (true, true) => call
+                .ctx
+                .paged_attention_decode_prevalidated(call.stream, &args),
+            (true, false) => call.ctx.paged_attention_decode(call.stream, &args),
+            (false, true) => call
+                .ctx
+                .paged_attention_prefill_prevalidated(call.stream, &args),
+            (false, false) => call.ctx.paged_attention_prefill(call.stream, &args),
         };
         result.map_err(|error| format!("{} failed: {error}", call.label))?;
     }
@@ -219,21 +225,6 @@ fn run_paged_attention_dtype(ctx: &Context, stream: &Stream, dtype: u32) -> Resu
     pipeline.write_kv(&prefill_k, &prefill_v, &PREFILL_SLOTS, "prefill")?;
     let prefill_q = representable_values(9, PREFILL_Q_ELEMS);
     let prefill_q_buffer = upload_f32(ctx, stream, &prefill_q, dtype)?;
-    let actual = run_attention_call(&AttentionCall {
-        ctx,
-        stream,
-        dtype,
-        k_cache: &k_cache_buffer,
-        v_cache: &v_cache_buffer,
-        block_table: &block_table_buffer,
-        q_buffer: &prefill_q_buffer,
-        tokens: PREFILL_TOKENS,
-        seq_lens: &PREFILL_SEQ_LENS,
-        query_lens: Some(&PREFILL_QUERY_LENS),
-        sliding_window: 0,
-        decode: false,
-        label: "paged_attention_prefill",
-    })?;
     let expected = expected_attention(
         &prefill_q,
         &pipeline,
@@ -241,30 +232,57 @@ fn run_paged_attention_dtype(ctx: &Context, stream: &Stream, dtype: u32) -> Resu
         Some(&PREFILL_QUERY_LENS),
         None,
     )?;
-    compare_close(&actual, &expected, dtype, "paged_attention_prefill out")?;
+    for (prevalidated, label) in [
+        (false, "paged_attention_prefill"),
+        (true, "paged_attention_prefill_prevalidated"),
+    ] {
+        let actual = run_attention_call(&AttentionCall {
+            ctx,
+            stream,
+            dtype,
+            k_cache: &k_cache_buffer,
+            v_cache: &v_cache_buffer,
+            block_table: &block_table_buffer,
+            q_buffer: &prefill_q_buffer,
+            tokens: PREFILL_TOKENS,
+            seq_lens: &PREFILL_SEQ_LENS,
+            query_lens: Some(&PREFILL_QUERY_LENS),
+            sliding_window: 0,
+            decode: false,
+            prevalidated,
+            label,
+        })?;
+        compare_close(&actual, &expected, dtype, &format!("{label} out"))?;
+    }
 
     let decode_k = representable_values(11, DECODE_KV_ELEMS);
     let decode_v = representable_values(13, DECODE_KV_ELEMS);
     pipeline.write_kv(&decode_k, &decode_v, &DECODE_SLOTS, "decode")?;
     let decode_q = representable_values(17, DECODE_Q_ELEMS);
     let decode_q_buffer = upload_f32(ctx, stream, &decode_q, dtype)?;
-    let actual = run_attention_call(&AttentionCall {
-        ctx,
-        stream,
-        dtype,
-        k_cache: &k_cache_buffer,
-        v_cache: &v_cache_buffer,
-        block_table: &block_table_buffer,
-        q_buffer: &decode_q_buffer,
-        tokens: DECODE_TOKENS,
-        seq_lens: &DECODE_SEQ_LENS,
-        query_lens: None,
-        sliding_window: 0,
-        decode: true,
-        label: "paged_attention_decode",
-    })?;
     let expected = expected_attention(&decode_q, &pipeline, &DECODE_SEQ_LENS, None, None)?;
-    compare_close(&actual, &expected, dtype, "paged_attention_decode out")?;
+    for (prevalidated, label) in [
+        (false, "paged_attention_decode"),
+        (true, "paged_attention_decode_prevalidated"),
+    ] {
+        let actual = run_attention_call(&AttentionCall {
+            ctx,
+            stream,
+            dtype,
+            k_cache: &k_cache_buffer,
+            v_cache: &v_cache_buffer,
+            block_table: &block_table_buffer,
+            q_buffer: &decode_q_buffer,
+            tokens: DECODE_TOKENS,
+            seq_lens: &DECODE_SEQ_LENS,
+            query_lens: None,
+            sliding_window: 0,
+            decode: true,
+            prevalidated,
+            label,
+        })?;
+        compare_close(&actual, &expected, dtype, &format!("{label} out"))?;
+    }
 
     let actual = run_attention_call(&AttentionCall {
         ctx,
@@ -279,6 +297,7 @@ fn run_paged_attention_dtype(ctx: &Context, stream: &Stream, dtype: u32) -> Resu
         query_lens: None,
         sliding_window: 2,
         decode: true,
+        prevalidated: false,
         label: "paged_attention_decode sliding_window=2",
     })?;
     let expected = expected_attention(&decode_q, &pipeline, &DECODE_SEQ_LENS, None, Some(2))?;

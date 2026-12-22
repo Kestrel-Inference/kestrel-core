@@ -12,28 +12,28 @@
 mod common;
 mod context;
 mod error;
+mod filter;
 mod forward;
 mod options;
 mod planning;
+mod restricted;
 mod rope;
+mod vocab;
+mod vocab_context;
 mod weights;
 mod workspace;
 
-struct DraftLayout {
-    compute_dtype: u32,
-    active_slots: usize,
-    prefix_slots: usize,
-    max_context: usize,
-}
-
 pub use error::DraftRuntimeError;
+pub use filter::ProposalFilter;
+pub use forward::ProposalRequest;
 pub use options::{DENSE_QUANT_ENV, DraftDenseQuant, DraftLoadOptions};
 pub use planning::{
     estimate_state_bytes, estimate_state_slot_bytes, estimate_weight_bytes,
     estimate_workspace_bytes,
 };
+pub use vocab::DraftVocab;
 
-use kestrel_backend::{Buffer, Context, Stream};
+use kestrel_backend::{Buffer, Context, PreparedWeight, Stream};
 use kestrel_model_dflash2_ext::Dflash2Ops;
 use kestrel_weights::WeightReader;
 
@@ -90,6 +90,27 @@ impl DraftBlockProposal {
     }
 }
 
+/// Restricted draft vocabulary and its prepared target-lm_head subset.
+///
+/// `head` has shape `[vocab.len(), hidden]` in the target head's dense
+/// quantization; selector columns follow `vocab.ids()` order.
+pub struct DraftHeadSubset {
+    pub vocab: DraftVocab,
+    pub head: PreparedWeight,
+}
+
+/// Loader inputs for one DFlash2 draft model instance.
+pub struct DraftLoadRequest<'a> {
+    pub config: DraftConfig,
+    pub reader: &'a WeightReader,
+    pub compute_dtype: u32,
+    pub active_slots: usize,
+    pub prefix_slots: usize,
+    pub max_context: usize,
+    pub options: DraftLoadOptions,
+    pub subset: Option<DraftHeadSubset>,
+}
+
 /// Generic DFlash2 draft runtime over a backend context.
 pub struct DraftRuntime {
     config: DraftConfig,
@@ -107,55 +128,37 @@ pub struct DraftRuntime {
     workspace: workspace::DraftWorkspace,
     rings: Vec<workspace::RingKv>,
     context_ends: Vec<usize>,
+    vocab: Option<DraftVocab>,
+    head_subset: Option<PreparedWeight>,
+    context_rows: Option<vocab_context::DraftContextRows>,
 }
 
 impl DraftRuntime {
-    /// Loads a draft model with active + prefix slots and explicit options.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "Prefix slots and draft encoding are independent inputs to the public loader"
-    )]
+    /// Loads a draft model with active + prefix slots, encoding options and an
+    /// optional restricted vocabulary target-head subset.
     pub fn load_with_prefix_slots_and_options(
         ctx: &Context,
         stream: &Stream,
-        config: DraftConfig,
-        reader: &WeightReader,
-        compute_dtype: u32,
-        active_slots: usize,
-        prefix_slots: usize,
-        max_context: usize,
-        options: DraftLoadOptions,
+        request: DraftLoadRequest<'_>,
     ) -> Result<Self, DraftRuntimeError> {
-        Self::load_with_slots(
-            ctx,
-            stream,
-            config,
-            reader,
-            DraftLayout {
-                compute_dtype,
-                active_slots,
-                prefix_slots,
-                max_context,
-            },
-            options,
-        )
+        Self::load_with_slots(ctx, stream, request)
     }
 
     fn load_with_slots(
         ctx: &Context,
         stream: &Stream,
-        config: DraftConfig,
-        reader: &WeightReader,
-        layout: DraftLayout,
-        options: DraftLoadOptions,
+        request: DraftLoadRequest<'_>,
     ) -> Result<Self, DraftRuntimeError> {
-        let DraftLayout {
+        let DraftLoadRequest {
+            config,
+            reader,
             compute_dtype,
             active_slots,
             prefix_slots,
             max_context,
-        } = layout;
-
+            options,
+            subset,
+        } = request;
         config.validate()?;
         let softmax_scale = kestrel_weights::checked_f32(1.0 / (config.head_dim as f64).sqrt())
             .ok_or_else(|| DraftRuntimeError::Config("invalid attention scale".into()))?;
@@ -196,9 +199,37 @@ impl DraftRuntime {
             DraftRuntimeError::Config("dflash2 rope capacity overflows".to_string())
         })?;
         let ring_slot_bytes = workspace::ring_slot_bytes(&config, elem_size, ring_size)?;
+        let (vocab, head_subset) = match subset {
+            Some(subset) => {
+                if subset.vocab.len() > config.vocab_size {
+                    return Err(DraftRuntimeError::Config(format!(
+                        "draft vocab has {} ids, more than vocab_size {}",
+                        subset.vocab.len(),
+                        config.vocab_size
+                    )));
+                }
+                if subset.vocab.len() < config.selector_top_k {
+                    return Err(DraftRuntimeError::Config(format!(
+                        "draft vocab has {} ids, fewer than selector_top_k {}",
+                        subset.vocab.len(),
+                        config.selector_top_k
+                    )));
+                }
+                (Some(subset.vocab), Some(subset.head))
+            }
+            None => (None, None),
+        };
         let weights = weights::load(ctx, stream, reader, &config, compute_dtype, options)?;
         let workspace = workspace::allocate(ctx, stream, &config, elem_size, rope_max_positions)?;
         let rings = workspace::allocate_rings(ctx, &config, elem_size, ring_size, total_slots)?;
+        let context_rows = match vocab.as_ref() {
+            Some(_) => Some(vocab_context::DraftContextRows::new(
+                ctx,
+                &config,
+                active_slots,
+            )?),
+            None => None,
+        };
         let mut context_ends = Vec::new();
         context_ends.try_reserve_exact(total_slots).map_err(|_| {
             DraftRuntimeError::Backend("failed to allocate dflash2 slot state".to_string())
@@ -223,6 +254,9 @@ impl DraftRuntime {
             workspace,
             rings,
             context_ends,
+            vocab,
+            head_subset,
+            context_rows,
         })
     }
 
@@ -283,6 +317,54 @@ impl DraftRuntime {
     /// Borrowed raw `target_layer_ids` from the draft config.
     pub fn target_layer_ids(&self) -> &[usize] {
         &self.config.target_layer_ids
+    }
+
+    /// True when the draft runtime uses a restricted draft vocabulary. Only
+    /// then must the caller feed the conversation context ring.
+    pub fn draft_vocab_active(&self) -> bool {
+        self.vocab.is_some()
+    }
+
+    /// Clears the per-slot dynamic context ring at the start of a request.
+    pub fn reset_context_ring(&mut self, slot: usize) -> Result<(), DraftRuntimeError> {
+        if let Some(rows) = self.context_rows.as_mut() {
+            rows.reset(slot)?;
+        }
+        Ok(())
+    }
+
+    /// Seeds the ring from the latest 768 distinct unlisted prompt tokens.
+    pub fn note_prompt_tokens(
+        &mut self,
+        slot: usize,
+        tokens: &[i32],
+    ) -> Result<(), DraftRuntimeError> {
+        let (Some(vocab), Some(rows)) = (self.vocab.as_ref(), self.context_rows.as_mut()) else {
+            return Ok(());
+        };
+        let mut converted = Vec::new();
+        converted.try_reserve_exact(tokens.len()).map_err(|_| {
+            DraftRuntimeError::Backend("failed to allocate draft prompt context".into())
+        })?;
+        for &token in tokens {
+            let token = u32::try_from(token).map_err(|_| {
+                DraftRuntimeError::InvalidInput(format!("negative prompt token id {token}"))
+            })?;
+            converted.push(token);
+        }
+        rows.note_prompt(slot, &converted, vocab)
+    }
+
+    /// Adds unlisted generated tokens to the slot's context ring.
+    pub fn note_context_tokens(
+        &mut self,
+        slot: usize,
+        tokens: &[u32],
+    ) -> Result<(), DraftRuntimeError> {
+        let (Some(vocab), Some(rows)) = (self.vocab.as_ref(), self.context_rows.as_mut()) else {
+            return Ok(());
+        };
+        rows.note_tokens(slot, tokens, vocab)
     }
 
     pub fn reset_slot(&mut self, slot: usize) -> Result<(), DraftRuntimeError> {

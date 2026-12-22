@@ -28,4 +28,12 @@ if rg -i 'https://github.com/Kestrel-Inference/' "$tmp/tree"; then
   echo 'local integration still resolved a published Kestrel dependency' >&2
   exit 1
 fi
-cargo "${1:-test}" "${args[@]}" "${@:2}"
+features=()
+if rg -q '^prevalidated-inputs\s*=\s*\[\]' "$repo/Cargo.toml"; then
+  features=(--features prevalidated-inputs)
+fi
+if (( ${#features[@]} > 0 )); then
+  cargo "${1:-test}" "${args[@]}" "${features[@]}" "${@:2}"
+else
+  cargo "${1:-test}" "${args[@]}" "${@:2}"
+fi

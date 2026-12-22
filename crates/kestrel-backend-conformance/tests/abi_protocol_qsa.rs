@@ -7,9 +7,9 @@ use core::ptr;
 
 use kestrel_backend_abi::*;
 use kestrel_model_qwen4_ext::{
-    KESTREL_QSA_INDEXER_FLAG_INTERLEAVED, KESTREL_QWEN4_QSA_EXT_NAME,
-    KESTREL_QWEN4_QSA_EXT_V1_SIZE, KESTREL_QWEN4_QSA_EXT_VERSION, KestrelQsaAttentionArgs,
-    KestrelQsaIndexerArgs, KestrelQwen4QsaExtensionV1,
+    KESTREL_QSA_INDEXER_FLAG_INTERLEAVED, KESTREL_QWEN4_FLAG_INPUTS_PREVALIDATED,
+    KESTREL_QWEN4_QSA_EXT_NAME, KESTREL_QWEN4_QSA_EXT_V1_SIZE, KESTREL_QWEN4_QSA_EXT_VERSION,
+    KestrelQsaAttentionArgs, KestrelQsaIndexerArgs, KestrelQwen4QsaExtensionV1,
 };
 
 use common::Symbols;
@@ -121,11 +121,24 @@ fn qsa_ops_protocol() {
         "short qsa indexer args"
     );
     indexer_args.struct_size = size_of::<KestrelQsaIndexerArgs>() as u32;
-    indexer_args.flags = KESTREL_QSA_INDEXER_FLAG_INTERLEAVED | 2;
+    indexer_args.flags = KESTREL_QSA_INDEXER_FLAG_INTERLEAVED | 4;
     assert_eq!(
         unsafe { indexer(context, stream, &indexer_args) },
         KESTREL_ERR_INVALID_ARG,
         "qsa indexer unknown flags"
+    );
+    indexer_args.flags =
+        KESTREL_QSA_INDEXER_FLAG_INTERLEAVED | KESTREL_QWEN4_FLAG_INPUTS_PREVALIDATED | 4;
+    assert_eq!(
+        unsafe { indexer(context, stream, &indexer_args) },
+        KESTREL_ERR_INVALID_ARG,
+        "qsa indexer unknown flag bits with prevalidated"
+    );
+    indexer_args.flags = KESTREL_QWEN4_FLAG_INPUTS_PREVALIDATED;
+    assert_eq!(
+        unsafe { indexer(context, stream, &indexer_args) },
+        KESTREL_ERR_INVALID_ARG,
+        "prevalidated qsa indexer still validates views"
     );
 
     assert_eq!(
@@ -150,6 +163,18 @@ fn qsa_ops_protocol() {
         unsafe { attention(context, stream, &attention_args) },
         KESTREL_ERR_INVALID_ARG,
         "qsa attention flags"
+    );
+    attention_args.flags = KESTREL_QWEN4_FLAG_INPUTS_PREVALIDATED | 1;
+    assert_eq!(
+        unsafe { attention(context, stream, &attention_args) },
+        KESTREL_ERR_INVALID_ARG,
+        "qsa attention unknown flag bits with prevalidated"
+    );
+    attention_args.flags = KESTREL_QWEN4_FLAG_INPUTS_PREVALIDATED;
+    assert_eq!(
+        unsafe { attention(context, stream, &attention_args) },
+        KESTREL_ERR_INVALID_ARG,
+        "prevalidated qsa attention still validates views"
     );
 
     assert_eq!(unsafe { stream_destroy(stream) }, KESTREL_OK);

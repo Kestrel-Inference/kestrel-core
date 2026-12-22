@@ -5,8 +5,22 @@ use kestrel_backend_abi::KESTREL_DTYPE_F32;
 use kestrel_model_dflash2_ext::{Dflash2AttentionArgs, Dflash2ConvArgs, Dflash2SelectorArgs};
 
 use super::common::{DraftPass, backend_error, to_u32, view, view_at};
+use super::filter::{ProposalFilter, filter_proposals};
 use super::weights::{ConvWeights, LayerWeights};
 use super::{DraftBlockProposal, DraftRuntime, DraftRuntimeError as ModelError, dflash_slot_error};
+
+/// Inputs for one draft proposal window.
+pub struct ProposalRequest<'a> {
+    pub slot: usize,
+    pub anchor_token_id: u32,
+    pub anchor_position: usize,
+    pub target_embed: &'a PreparedWeight,
+    pub target_lm_head: &'a PreparedWeight,
+    pub temperature: f32,
+    pub uniforms: Option<&'a [f32]>,
+    pub rows_total: usize,
+    pub filter: ProposalFilter,
+}
 
 impl DraftRuntime {
     #[allow(
@@ -25,11 +39,55 @@ impl DraftRuntime {
         temperature: f32,
         uniforms: Option<&[f32]>,
     ) -> Result<DraftBlockProposal, ModelError> {
+        self.propose_block_window_filtered(
+            ctx,
+            stream,
+            ProposalRequest {
+                slot,
+                anchor_token_id,
+                anchor_position,
+                target_embed,
+                target_lm_head,
+                temperature,
+                uniforms,
+                rows_total: self.config.block_size,
+                filter: ProposalFilter::NONE,
+            },
+        )
+    }
+
+    /// Proposes only `rows_total - 1` tokens at the start of the draft block,
+    /// applying the optional host-side truncation filter to sampled proposal
+    /// distributions. The proposal token and returned `q_probs` are resampled
+    /// from the filtered distribution so verification sees a consistent
+    /// proposal `q`.
+    pub fn propose_block_window_filtered(
+        &mut self,
+        ctx: &Context,
+        stream: &Stream,
+        request: ProposalRequest<'_>,
+    ) -> Result<DraftBlockProposal, ModelError> {
+        let ProposalRequest {
+            slot,
+            anchor_token_id,
+            anchor_position,
+            target_embed,
+            target_lm_head,
+            temperature,
+            uniforms,
+            rows_total,
+            filter,
+        } = request;
         if slot >= self.active_slots {
             return Err(dflash_slot_error(slot, self.active_slots));
         }
         let config = &self.config;
-        let rows_total = config.block_size;
+        if rows_total < 2 || rows_total > config.block_size {
+            return Err(ModelError::InvalidInput(format!(
+                "dflash2 proposal window {rows_total} must be in [2, {}]",
+                config.block_size
+            )));
+        }
         let proposal_rows = rows_total - 1;
         let context_end = self.context_ends[slot];
         if anchor_position != context_end {
@@ -79,6 +137,7 @@ impl DraftRuntime {
             },
             uniform_values,
         )?;
+        self.refresh_context_rows(ctx, stream, slot, anchor_token_id, target_lm_head)?;
         let pass = DraftPass {
             ctx,
             stream,
@@ -91,8 +150,21 @@ impl DraftRuntime {
             pass.attention(index, layer)?;
             pass.feed_forward(layer)?;
         }
-        pass.select(target_lm_head, anchor_token_id, temperature, uniform_values)?;
-        pass.read_proposal()
+        pass.select(
+            target_lm_head,
+            anchor_token_id,
+            temperature,
+            uniform_values,
+            slot,
+        )?;
+        let mut proposal = pass.read_proposal()?;
+        if temperature > 0.0
+            && filter.is_active()
+            && let Some(values) = uniform_values
+        {
+            filter_proposals(&mut proposal, filter, values)?;
+        }
+        Ok(proposal)
     }
 }
 
@@ -283,9 +355,13 @@ impl DraftPass<'_> {
             } else {
                 config.sliding_window as u64 - 1
             };
+            // upload_block_metadata fills positions[0..rows] as
+            // anchor_position + row, so the causal block is contiguous and
+            // increases by 1; the non-causal path passes a one-row view where
+            // contiguity is trivial.
             draft
                 .dflash2_ops
-                .dflash2_attention(
+                .dflash2_attention_prevalidated(
                     self.ctx,
                     self.stream,
                     &Dflash2AttentionArgs {
@@ -388,6 +464,7 @@ impl DraftPass<'_> {
         anchor_token_id: u32,
         temperature: f32,
         uniform_values: Option<&[f32]>,
+        slot: usize,
     ) -> Result<(), ModelError> {
         let draft = self.draft;
         let ws = &draft.workspace;
@@ -396,29 +473,30 @@ impl DraftPass<'_> {
         let b = self.rows;
         let h = config.hidden_size as u64;
 
-        let proposal_rows = config.block_size - 1;
+        let proposal_rows = usize::try_from(self.rows.saturating_sub(1))
+            .map_err(|_| ModelError::Backend("dflash2 proposal rows exceed usize".to_string()))?;
         self.rms_norm(&ws.hidden_a, &draft.weights.norm, &ws.final_hidden, [b, h])?;
+        if draft.head_subset.is_some() {
+            return self.select_restricted(anchor_token_id, temperature, uniform_values, slot);
+        }
         let proposal_rows_u64 = proposal_rows as u64;
         let row_bytes = h
             .checked_mul(draft.elem_size)
             .ok_or_else(|| ModelError::Backend("dflash2 hidden row size overflows".to_string()))?;
         let input_view = view_at(&ws.final_hidden, dtype, &[proposal_rows_u64, h], row_bytes)?;
+        let vocab_u64 = config.vocab_size as u64;
         self.gemm_view(
             input_view,
             target_lm_head,
             &ws.logits,
-            [proposal_rows_u64, config.vocab_size as u64],
+            [proposal_rows_u64, vocab_u64],
             0.0,
         )?;
         self.ctx
             .topk(
                 self.stream,
                 &TopkArgs {
-                    logits: view(
-                        &ws.logits,
-                        dtype,
-                        &[proposal_rows_u64, config.vocab_size as u64],
-                    )?,
+                    logits: view(&ws.logits, dtype, &[proposal_rows_u64, vocab_u64])?,
                     out_indices: ws
                         .candidate_ids_view(proposal_rows_u64, config.selector_top_k as u64)?,
                     out_values: Some(view(
@@ -427,7 +505,7 @@ impl DraftPass<'_> {
                         &[proposal_rows_u64, config.selector_top_k as u64],
                     )?),
                     rows: to_u32(proposal_rows_u64, "rows")?,
-                    vocab: to_u32(config.vocab_size as u64, "vocab")?,
+                    vocab: to_u32(vocab_u64, "vocab")?,
                     k: to_u32(config.selector_top_k as u64, "k")?,
                 },
             )
@@ -446,9 +524,11 @@ impl DraftPass<'_> {
         };
         let top_k_u64 = config.selector_top_k as u64;
         let selector_q = ws.selector_q_view(proposal_rows_u64, top_k_u64)?;
+        let selector_vocab = config.vocab_size;
+        let selector_anchor = anchor_token_id;
         draft
             .dflash2_ops
-            .dflash2_selector(
+            .dflash2_selector_prevalidated(
                 self.ctx,
                 self.stream,
                 &Dflash2SelectorArgs {
@@ -468,12 +548,12 @@ impl DraftPass<'_> {
                     out_proposals: ws.proposals_view(proposal_rows_u64)?,
                     out_q: Some(selector_q),
                     uniforms: uniforms_view,
-                    anchor_id: anchor_token_id,
+                    anchor_id: selector_anchor,
                     temperature,
                     rows: to_u32(proposal_rows_u64, "rows")?,
                     topk: to_u32(top_k_u64, "topk")?,
                     rank: to_u32(config.selector_rank as u64, "rank")?,
-                    vocab: to_u32(config.vocab_size as u64, "vocab")?,
+                    vocab: to_u32(selector_vocab as u64, "vocab")?,
                 },
             )
             .map_err(backend_error)
@@ -482,7 +562,8 @@ impl DraftPass<'_> {
     fn read_proposal(&self) -> Result<DraftBlockProposal, ModelError> {
         let ws = &self.draft.workspace;
         let config = &self.draft.config;
-        let proposal_rows = config.block_size - 1;
+        let proposal_rows = usize::try_from(self.rows.saturating_sub(1))
+            .map_err(|_| ModelError::Backend("dflash2 proposal rows exceed usize".to_string()))?;
         let layout = ws.selector_layout;
         let host_len = usize::try_from(layout.total_bytes).map_err(|_| {
             ModelError::Backend("dflash2 selector output exceeds usize".to_string())

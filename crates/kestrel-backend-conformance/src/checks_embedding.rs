@@ -63,5 +63,23 @@ pub(super) fn check_embedding(
             .ok_or_else(|| format!("{label} row {row} unavailable for vocab {vocab}"))?;
         expected.extend(row_values.iter().map(|&value| f64::from(value)));
     }
-    compare_close(&actual, &expected, dtype, label)
+    compare_close(&actual, &expected, dtype, label)?;
+    let token_pre = upload_bytes(ctx, stream, &encode_u32(tokens))?;
+    let out_pre = allocate(ctx, allocation_bytes(&out_shape, dtype)?)?;
+    {
+        let token_view = dense_view(&token_pre, KESTREL_DTYPE_UINT32, &[tokens.len() as u64])?;
+        let out_view = dense_view(&out_pre, dtype, &out_shape)?;
+        ctx.embedding_lookup_prevalidated(
+            stream,
+            &kestrel_backend::EmbeddingArgs {
+                weight: prepared,
+                token_ids: token_view,
+                out: out_view,
+            },
+        )
+        .map_err(|error| format!("{label} embedding_lookup_prevalidated failed: {error}"))?;
+    }
+    sync(stream)?;
+    let actual = download_f32(ctx, stream, &out_pre, dtype)?;
+    compare_close(&actual, &expected, dtype, &format!("{label} prevalidated"))
 }

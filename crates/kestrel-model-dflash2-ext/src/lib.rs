@@ -15,10 +15,27 @@ pub const KESTREL_DFLASH2_EXT_VERSION: u32 = 1;
 pub const KESTREL_DFLASH2_EXT_V1_SIZE: u32 =
     kestrel_backend_abi::abi_size::<KestrelDflash2ExtensionV1>();
 
+/// Flag bit for `KestrelDflash2AttentionArgs::flags` and
+/// `KestrelDflash2SelectorArgs::flags`: the caller asserts the device-data
+/// invariants that would otherwise require a host readback and validation.
+///
+/// For attention, `positions` is contiguous and increases by 1
+/// (`positions[r] == positions[0] + r` for every row). For the selector, every
+/// `candidate_ids` entry is `< vocab`, `anchor_id < vocab`, and every
+/// `uniforms` value used when `temperature > 0` is finite and in `[0, 1)`.
+/// Unknown flags are rejected by the backend; host-visible argument validation
+/// still runs.
+pub const KESTREL_DFLASH2_FLAG_INPUTS_PREVALIDATED: u32 = 1 << 1;
+
+/// All flag bits accepted by the v1 attention and selector ops. Flag bit 0 is
+/// intentionally reserved/unused.
+pub const KESTREL_DFLASH2_FLAG_SUPPORTED_MASK: u32 = KESTREL_DFLASH2_FLAG_INPUTS_PREVALIDATED;
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct KestrelDflash2ConvArgs {
     pub struct_size: u32,
+    /// Must be 0.
     pub flags: u32,
     pub input: KestrelTensorView,
     pub delta: KestrelTensorView,
@@ -36,6 +53,8 @@ pub struct KestrelDflash2ConvArgs {
 #[derive(Debug, Clone, Copy)]
 pub struct KestrelDflash2AttentionArgs {
     pub struct_size: u32,
+    /// Zero or `KESTREL_DFLASH2_FLAG_INPUTS_PREVALIDATED`; other bits are
+    /// rejected by the backend.
     pub flags: u32,
     pub q: KestrelTensorView,
     pub k_cache: KestrelTensorView,
@@ -56,6 +75,8 @@ pub struct KestrelDflash2AttentionArgs {
 #[derive(Debug, Clone, Copy)]
 pub struct KestrelDflash2SelectorArgs {
     pub struct_size: u32,
+    /// Zero or `KESTREL_DFLASH2_FLAG_INPUTS_PREVALIDATED`; other bits are
+    /// rejected by the backend.
     pub flags: u32,
     pub hidden_proj: KestrelTensorView,
     pub candidate_ids: KestrelTensorView,

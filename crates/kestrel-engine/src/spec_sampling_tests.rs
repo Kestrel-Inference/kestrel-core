@@ -4,7 +4,7 @@ use super::{
     TokenDistribution, accept_proposal, accept_uniform, argmax_token, bonus_uniform,
     fill_proposal_uniforms, proposal_distribution, proposal_uniform, rejection_token,
     residual_distribution, residual_uniform, splitmix64, target_distribution,
-    verify_speculative_rows,
+    target_distribution_from_topk, verify_speculative_rows, verify_speculative_rows_with_targets,
 };
 use crate::thinking::ThinkingState;
 use crate::types::{EngineError, SamplingParams, ThinkingBudget};
@@ -470,3 +470,6 @@ fn verify_rows_validates_shapes() {
     );
     assert!(matches!(err, Err(EngineError::InvalidArgument(_))));
 }
+
+#[path = "spec_sampling_tests_distribution.rs"]
+mod distribution;

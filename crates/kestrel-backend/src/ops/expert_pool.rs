@@ -380,6 +380,124 @@ pub struct MoeForwardCachedArgs<'a> {
     pub hidden_size: u32,
 }
 
+impl MoeForwardCachedArgs<'_> {
+    /// Validates the cached MoE argument geometry and converts it to the raw
+    /// ABI struct used by `moe_forward_cached` and extension entry points.
+    pub fn raw_for_extension(
+        &self,
+        context: &Context,
+    ) -> Result<KestrelMoeForwardCachedArgs, BackendError> {
+        for view in [
+            &self.hidden,
+            &self.out,
+            &self.selected_idx,
+            &self.selected_prob,
+            &self.expert_slots,
+        ] {
+            context.validate_view(view)?;
+        }
+        if self.shared_gate_up.is_some() != self.shared_down.is_some() {
+            return Err(BackendError::invalid_argument(
+                "moe_forward_cached shared_gate_up and shared_down must both be present or both absent",
+            ));
+        }
+        if self.shared_gate_weight.is_some() && self.shared_gate_up.is_none() {
+            return Err(BackendError::invalid_argument(
+                "moe_forward_cached shared_gate_weight requires shared_gate_up and shared_down",
+            ));
+        }
+        validate_optional_weight(context, self.shared_gate_up)?;
+        validate_optional_weight(context, self.shared_down)?;
+        validate_optional_weight(context, self.shared_gate_weight)?;
+        ensure_same_context(&context.inner, self.pool.context_inner(), "expert pool")?;
+        validate_geometry(
+            "moe_forward_cached",
+            self.num_experts,
+            self.top_k,
+            self.hidden_size,
+        )?;
+        if self.moe_intermediate_size == 0 {
+            return Err(BackendError::invalid_argument(
+                "moe_forward_cached moe_intermediate_size must be positive",
+            ));
+        }
+        if self.shared_gate_up.is_some() && self.shared_intermediate_size == 0 {
+            return Err(BackendError::invalid_argument(
+                "moe_forward_cached shared_intermediate_size must be positive when shared weights are present",
+            ));
+        }
+        require_rank("moe_forward_cached", "hidden", &self.hidden, 2)?;
+        validate_compute_dtype("moe_forward_cached", "hidden", &self.hidden)?;
+        let tokens = self.hidden.shape()[0];
+        require_shape(
+            "moe_forward_cached",
+            "hidden",
+            &self.hidden,
+            &[tokens, u64::from(self.hidden_size)],
+        )?;
+        require_rank("moe_forward_cached", "out", &self.out, 2)?;
+        validate_compute_dtype("moe_forward_cached", "out", &self.out)?;
+        if self.out.dtype() != self.hidden.dtype() {
+            return Err(BackendError::invalid_argument(
+                "moe_forward_cached hidden and out must have the same dtype",
+            ));
+        }
+        require_shape(
+            "moe_forward_cached",
+            "out",
+            &self.out,
+            &[tokens, u64::from(self.hidden_size)],
+        )?;
+        if self.hidden.overlaps(&self.out) {
+            return Err(BackendError::invalid_argument(
+                "moe_forward_cached out must not alias hidden",
+            ));
+        }
+        validate_selection_views(
+            "moe_forward_cached",
+            tokens,
+            self.top_k,
+            &self.selected_idx,
+            &self.selected_prob,
+        )?;
+        require_rank("moe_forward_cached", "expert_slots", &self.expert_slots, 1)?;
+        require_dtype(
+            "moe_forward_cached",
+            "expert_slots",
+            &self.expert_slots,
+            KESTREL_DTYPE_UINT32,
+        )?;
+        require_shape(
+            "moe_forward_cached",
+            "expert_slots",
+            &self.expert_slots,
+            &[u64::from(self.num_experts)],
+        )?;
+        validate_pool_matches(
+            self.pool.layout(),
+            self.moe_intermediate_size,
+            self.hidden_size,
+        )?;
+
+        let mut raw = KestrelMoeForwardCachedArgs::new();
+        raw.hidden = self.hidden.raw();
+        raw.out = self.out.raw();
+        raw.selected_idx = self.selected_idx.raw();
+        raw.selected_prob = self.selected_prob.raw();
+        raw.expert_slots = self.expert_slots.raw();
+        raw.shared_gate_up = raw_optional_weight(self.shared_gate_up);
+        raw.shared_down = raw_optional_weight(self.shared_down);
+        raw.shared_gate_weight = raw_optional_weight(self.shared_gate_weight);
+        raw.pool = self.pool.raw_handle();
+        raw.num_experts = self.num_experts;
+        raw.top_k = self.top_k;
+        raw.moe_intermediate_size = self.moe_intermediate_size;
+        raw.shared_intermediate_size = self.shared_intermediate_size;
+        raw.hidden_size = self.hidden_size;
+        Ok(raw)
+    }
+}
+
 impl Context {
     pub fn create_expert_pool(
         &self,
@@ -490,113 +608,7 @@ impl Context {
         args: &MoeForwardCachedArgs<'_>,
     ) -> Result<(), BackendError> {
         self.validate_stream(stream)?;
-        for view in [
-            &args.hidden,
-            &args.out,
-            &args.selected_idx,
-            &args.selected_prob,
-            &args.expert_slots,
-        ] {
-            self.validate_view(view)?;
-        }
-        if args.shared_gate_up.is_some() != args.shared_down.is_some() {
-            return Err(BackendError::invalid_argument(
-                "moe_forward_cached shared_gate_up and shared_down must both be present or both absent",
-            ));
-        }
-        if args.shared_gate_weight.is_some() && args.shared_gate_up.is_none() {
-            return Err(BackendError::invalid_argument(
-                "moe_forward_cached shared_gate_weight requires shared_gate_up and shared_down",
-            ));
-        }
-        validate_optional_weight(self, args.shared_gate_up)?;
-        validate_optional_weight(self, args.shared_down)?;
-        validate_optional_weight(self, args.shared_gate_weight)?;
-        ensure_same_context(&self.inner, args.pool.context_inner(), "expert pool")?;
-        validate_geometry(
-            "moe_forward_cached",
-            args.num_experts,
-            args.top_k,
-            args.hidden_size,
-        )?;
-        if args.moe_intermediate_size == 0 {
-            return Err(BackendError::invalid_argument(
-                "moe_forward_cached moe_intermediate_size must be positive",
-            ));
-        }
-        if args.shared_gate_up.is_some() && args.shared_intermediate_size == 0 {
-            return Err(BackendError::invalid_argument(
-                "moe_forward_cached shared_intermediate_size must be positive when shared weights are present",
-            ));
-        }
-        require_rank("moe_forward_cached", "hidden", &args.hidden, 2)?;
-        validate_compute_dtype("moe_forward_cached", "hidden", &args.hidden)?;
-        let tokens = args.hidden.shape()[0];
-        require_shape(
-            "moe_forward_cached",
-            "hidden",
-            &args.hidden,
-            &[tokens, u64::from(args.hidden_size)],
-        )?;
-        require_rank("moe_forward_cached", "out", &args.out, 2)?;
-        validate_compute_dtype("moe_forward_cached", "out", &args.out)?;
-        if args.out.dtype() != args.hidden.dtype() {
-            return Err(BackendError::invalid_argument(
-                "moe_forward_cached hidden and out must have the same dtype",
-            ));
-        }
-        require_shape(
-            "moe_forward_cached",
-            "out",
-            &args.out,
-            &[tokens, u64::from(args.hidden_size)],
-        )?;
-        if args.hidden.overlaps(&args.out) {
-            return Err(BackendError::invalid_argument(
-                "moe_forward_cached out must not alias hidden",
-            ));
-        }
-        validate_selection_views(
-            "moe_forward_cached",
-            tokens,
-            args.top_k,
-            &args.selected_idx,
-            &args.selected_prob,
-        )?;
-        require_rank("moe_forward_cached", "expert_slots", &args.expert_slots, 1)?;
-        require_dtype(
-            "moe_forward_cached",
-            "expert_slots",
-            &args.expert_slots,
-            KESTREL_DTYPE_UINT32,
-        )?;
-        require_shape(
-            "moe_forward_cached",
-            "expert_slots",
-            &args.expert_slots,
-            &[u64::from(args.num_experts)],
-        )?;
-        validate_pool_matches(
-            args.pool.layout(),
-            args.moe_intermediate_size,
-            args.hidden_size,
-        )?;
-
-        let mut raw = KestrelMoeForwardCachedArgs::new();
-        raw.hidden = args.hidden.raw();
-        raw.out = args.out.raw();
-        raw.selected_idx = args.selected_idx.raw();
-        raw.selected_prob = args.selected_prob.raw();
-        raw.expert_slots = args.expert_slots.raw();
-        raw.shared_gate_up = raw_optional_weight(args.shared_gate_up);
-        raw.shared_down = raw_optional_weight(args.shared_down);
-        raw.shared_gate_weight = raw_optional_weight(args.shared_gate_weight);
-        raw.pool = args.pool.raw_handle();
-        raw.num_experts = args.num_experts;
-        raw.top_k = args.top_k;
-        raw.moe_intermediate_size = args.moe_intermediate_size;
-        raw.shared_intermediate_size = args.shared_intermediate_size;
-        raw.hidden_size = args.hidden_size;
+        let raw = args.raw_for_extension(self)?;
         let call = require_optional_fn(self.inner.api().moe_forward_cached, "moe_forward_cached")?;
         // SAFETY: all handles are live and belong to this context; raw is initialized on stack.
         let status = unsafe { call(self.inner.raw(), stream.raw(), &raw) };

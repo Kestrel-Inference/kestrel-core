@@ -6,12 +6,14 @@ use kestrel_backend::{
     BackendError, Context, ExtensionTable, Plugin, PreparedWeight, Stream, TensorView,
     check_backend_status,
 };
-use kestrel_backend_abi::{KestrelTensorView, empty_tensor_view};
+use kestrel_backend_abi::{
+    KESTREL_ERR_INVALID_ARG, KESTREL_ERR_UNSUPPORTED, KestrelTensorView, empty_tensor_view,
+};
 
 use crate::{
     KESTREL_DFLASH2_EXT_NAME, KESTREL_DFLASH2_EXT_V1_SIZE, KESTREL_DFLASH2_EXT_VERSION,
-    KestrelDflash2AttentionArgs, KestrelDflash2ConvArgs, KestrelDflash2ExtensionV1,
-    KestrelDflash2SelectorArgs,
+    KESTREL_DFLASH2_FLAG_INPUTS_PREVALIDATED, KestrelDflash2AttentionArgs, KestrelDflash2ConvArgs,
+    KestrelDflash2ExtensionV1, KestrelDflash2SelectorArgs,
 };
 
 /// Safe mirror of `KestrelDflash2ConvArgs`: grouped dynamic causal convolution
@@ -30,7 +32,9 @@ pub struct Dflash2ConvArgs<'a> {
 }
 
 /// Safe mirror of `KestrelDflash2AttentionArgs`: sliding-window causal GQA
-/// attention over a per-layer ring KV cache.
+/// attention over a per-layer ring KV cache. The safe wrapper sends
+/// `flags = 0`; call `Dflash2Ops::dflash2_attention_prevalidated` when the
+/// caller already guarantees contiguous positions.
 #[derive(Debug)]
 pub struct Dflash2AttentionArgs<'a> {
     pub q: TensorView<'a>,
@@ -48,7 +52,9 @@ pub struct Dflash2AttentionArgs<'a> {
 }
 
 /// Safe mirror of `KestrelDflash2SelectorArgs`: sequential candidate selector
-/// with greedy and inverse-CDF sampling modes.
+/// with greedy and inverse-CDF sampling modes. The safe wrapper sends
+/// `flags = 0`; call `Dflash2Ops::dflash2_selector_prevalidated` when the
+/// caller already guarantees candidate ids, anchor, and uniforms are valid.
 #[derive(Debug)]
 pub struct Dflash2SelectorArgs<'a> {
     pub hidden_proj: TensorView<'a>,
@@ -126,6 +132,35 @@ impl Dflash2Ops {
         stream: &Stream,
         args: &Dflash2AttentionArgs<'_>,
     ) -> Result<(), BackendError> {
+        self.dflash2_attention_with_flags(context, stream, args, 0)
+    }
+
+    /// Sliding-window causal GQA attention with caller-prevalidated positions.
+    ///
+    /// The caller asserts that `positions[r] == positions[0] + r` for every
+    /// row in the block, letting the backend skip its device-to-host positions
+    /// validation.
+    pub fn dflash2_attention_prevalidated(
+        &self,
+        context: &Context,
+        stream: &Stream,
+        args: &Dflash2AttentionArgs<'_>,
+    ) -> Result<(), BackendError> {
+        self.dflash2_attention_with_flags(
+            context,
+            stream,
+            args,
+            KESTREL_DFLASH2_FLAG_INPUTS_PREVALIDATED,
+        )
+    }
+
+    fn dflash2_attention_with_flags(
+        &self,
+        context: &Context,
+        stream: &Stream,
+        args: &Dflash2AttentionArgs<'_>,
+        flags: u32,
+    ) -> Result<(), BackendError> {
         context.validate_stream(stream)?;
         validate_views(
             context,
@@ -138,6 +173,7 @@ impl Dflash2Ops {
             ],
         )?;
         let mut raw = KestrelDflash2AttentionArgs::new();
+        raw.flags = flags;
         raw.q = args.q.raw_abi_view();
         raw.k_cache = args.k_cache.raw_abi_view();
         raw.v_cache = args.v_cache.raw_abi_view();
@@ -154,7 +190,16 @@ impl Dflash2Ops {
         // SAFETY: context/stream and all tensor handles belong to the same live context
         // and remain alive for this call; raw is initialized on the stack.
         let status = unsafe { call(context.raw_handle(), stream.raw_handle(), &raw) };
-        check_backend_status("dflash2_attention", status)
+        match check_backend_status("dflash2_attention", status) {
+            Ok(()) => Ok(()),
+            Err(error) if flags != 0 && prevalidated_flag_rejected(&error) => {
+                raw.flags = 0;
+                // SAFETY: same live context/stream and handles; raw stays initialized.
+                let status = unsafe { call(context.raw_handle(), stream.raw_handle(), &raw) };
+                check_backend_status("dflash2_attention", status)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub fn dflash2_selector(
@@ -162,6 +207,36 @@ impl Dflash2Ops {
         context: &Context,
         stream: &Stream,
         args: &Dflash2SelectorArgs<'_>,
+    ) -> Result<(), BackendError> {
+        self.dflash2_selector_with_flags(context, stream, args, 0)
+    }
+
+    /// Sequential candidate selection with caller-prevalidated inputs.
+    ///
+    /// The caller asserts that every `candidate_ids` entry is `< vocab`,
+    /// `anchor_id < vocab`, and every `uniforms` value used when
+    /// `temperature > 0` is finite and in `[0, 1)`, letting the backend skip
+    /// its device-to-host input validation.
+    pub fn dflash2_selector_prevalidated(
+        &self,
+        context: &Context,
+        stream: &Stream,
+        args: &Dflash2SelectorArgs<'_>,
+    ) -> Result<(), BackendError> {
+        self.dflash2_selector_with_flags(
+            context,
+            stream,
+            args,
+            KESTREL_DFLASH2_FLAG_INPUTS_PREVALIDATED,
+        )
+    }
+
+    fn dflash2_selector_with_flags(
+        &self,
+        context: &Context,
+        stream: &Stream,
+        args: &Dflash2SelectorArgs<'_>,
+        flags: u32,
     ) -> Result<(), BackendError> {
         context.validate_stream(stream)?;
         validate_views(
@@ -182,6 +257,7 @@ impl Dflash2Ops {
         context.validate_prepared_weight(args.predecessor_codebook)?;
         context.validate_prepared_weight(args.successor_codebook)?;
         let mut raw = KestrelDflash2SelectorArgs::new();
+        raw.flags = flags;
         raw.hidden_proj = args.hidden_proj.raw_abi_view();
         raw.candidate_ids = args.candidate_ids.raw_abi_view();
         raw.unary_logits = args.unary_logits.raw_abi_view();
@@ -200,7 +276,16 @@ impl Dflash2Ops {
         // SAFETY: context/stream and all tensor/weight handles belong to the same live
         // context and remain alive for this call; raw is initialized on the stack.
         let status = unsafe { call(context.raw_handle(), stream.raw_handle(), &raw) };
-        check_backend_status("dflash2_selector", status)
+        match check_backend_status("dflash2_selector", status) {
+            Ok(()) => Ok(()),
+            Err(error) if flags != 0 && prevalidated_flag_rejected(&error) => {
+                raw.flags = 0;
+                // SAFETY: same live context/stream and handles; raw stays initialized.
+                let status = unsafe { call(context.raw_handle(), stream.raw_handle(), &raw) };
+                check_backend_status("dflash2_selector", status)
+            }
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -212,6 +297,14 @@ fn extension_name() -> &'static str {
     KESTREL_DFLASH2_EXT_NAME
         .to_str()
         .expect("dflash2.ops extension name is valid UTF-8")
+}
+
+fn prevalidated_flag_rejected(error: &BackendError) -> bool {
+    matches!(
+        error,
+        BackendError::Status { code, .. }
+            if *code == KESTREL_ERR_INVALID_ARG || *code == KESTREL_ERR_UNSUPPORTED
+    )
 }
 
 fn validate_views(context: &Context, views: &[&TensorView<'_>]) -> Result<(), BackendError> {
@@ -404,5 +497,15 @@ mod tests {
         .expect_err("missing entry");
         assert!(matches!(error, BackendError::Abi { .. }));
         assert!(error.to_string().contains("dflash2_selector"));
+    }
+
+    #[test]
+    fn dflash2_flag_constants_match_contract() {
+        assert_eq!(KESTREL_DFLASH2_FLAG_INPUTS_PREVALIDATED, 1 << 1);
+        assert_eq!(
+            crate::KESTREL_DFLASH2_FLAG_SUPPORTED_MASK,
+            KESTREL_DFLASH2_FLAG_INPUTS_PREVALIDATED
+        );
+        assert_eq!(KESTREL_DFLASH2_FLAG_INPUTS_PREVALIDATED & 1, 0);
     }
 }

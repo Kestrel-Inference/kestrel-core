@@ -123,8 +123,10 @@ impl DraftPass<'_> {
             self.draft.compute_dtype,
             &[self.rows, self.draft.config.hidden_size as u64],
         )?;
+        // propose_block validates anchor/mask ids against the draft vocab and
+        // embedding_indices maps them to the prepared table rows.
         self.ctx
-            .embedding_lookup(
+            .embedding_lookup_prevalidated(
                 self.stream,
                 &EmbeddingArgs {
                     weight,
@@ -210,8 +212,10 @@ impl DraftPass<'_> {
             rotary_dim: to_u32(head_dim, "rotary_dim")?,
             interleaved: false,
         };
+        // upload_block_metadata/upload_context_metadata write absolute
+        // positions backed by the rope cache sized in ensure().
         self.ctx
-            .rope(self.stream, &rope_args)
+            .rope_prevalidated(self.stream, &rope_args)
             .map_err(backend_error)
     }
 
@@ -245,8 +249,9 @@ impl DraftPass<'_> {
             v: view(v, dtype, &[tokens, kv_heads, head_dim])?,
             slot_mapping: self.draft.workspace.slot_mapping_view(tokens)?,
         };
+        // ring_slot maps every metadata position into [0, ring_size).
         self.ctx
-            .kv_cache_write(self.stream, &args)
+            .kv_cache_write_prevalidated(self.stream, &args)
             .map_err(backend_error)
     }
 }

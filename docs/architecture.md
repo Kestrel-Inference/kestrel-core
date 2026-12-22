@@ -129,6 +129,10 @@ projection, ring KV and proposal selection. Each pass uses a single device
 context, stream, row count and slot offset. A model package maps target layers
 to taps and owns verification, rollback and prefix snapshots. It resolves draft
 options before estimating memory and uses the same options when loading.
+Qwen4 rollback snapshots copy only the indexer pooled groups reachable at the
+current sequence boundary and grow per-slot shadow storage on demand. The
+backend skips DFlash2 device-data validation when a caller passes the
+prevalidated-inputs flag, and checks those invariants on device data otherwise.
 Packed Glimmer drafts split the FC input by tap, with the same column
 partition for codes and scales. Noncausal attention reads through the end
 of the proposed block while retaining the left bound for each query. RoPE

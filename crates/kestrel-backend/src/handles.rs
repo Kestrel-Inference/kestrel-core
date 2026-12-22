@@ -111,6 +111,15 @@ pub struct HostBuffer {
     len: usize,
 }
 
+// SAFETY: HostBuffer owns a pinned host allocation with a stable pointer; the
+// context Arc keeps the allocation protocol valid across threads, access only
+// happens through `&self` (read-only slice) or exclusive `&mut self`, and the
+// buffer carries no thread-affine device handle of its own.
+unsafe impl Send for HostBuffer {}
+// SAFETY: sharing `&HostBuffer` only exposes read-only slice access; mutable
+// access requires `&mut HostBuffer`, so no data race is possible.
+unsafe impl Sync for HostBuffer {}
+
 impl HostBuffer {
     pub(crate) fn new(
         inner: Arc<ContextInner>,

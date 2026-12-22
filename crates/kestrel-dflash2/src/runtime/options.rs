@@ -11,8 +11,11 @@ pub const DENSE_QUANT_ENV: &str = "KESTREL_DFLASH2_DENSE_QUANT";
 /// Generic dense storage policy for DFlash2 draft rank-2 matrices that feed
 /// backend `gemm`.
 ///
-/// Norms and convolution kernels remain dense. Packed NVFP4 sidecars
-/// apply this policy to selector codebooks too. Legacy codebooks remain dense.
+/// Norms and convolution kernels remain dense. Packed NVFP4 sidecars apply
+/// this policy to selector codebooks too. Legacy BF16 checkpoints store the
+/// two large selector codebooks as compact W8 whenever dense quantization is
+/// enabled (`W8` or `W4` projections); an explicit `Native` policy keeps the
+/// historical dense F32 codebooks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DraftDenseQuant {
     /// Compute-dtype dense storage (`none`).
@@ -42,27 +45,47 @@ impl DraftDenseQuant {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DraftLoadOptions {
     pub dense: DraftDenseQuant,
+    /// Optional selector codebook storage override. `None` follows `dense`
+    /// (legacy checkpoints map non-Native dense modes to W8 codebooks).
+    pub codebook: Option<DraftDenseQuant>,
 }
 
 impl Default for DraftLoadOptions {
     fn default() -> Self {
         Self {
             dense: DraftDenseQuant::W8,
+            codebook: None,
         }
     }
 }
 
 impl DraftLoadOptions {
     pub(super) fn codebook_mode(self, packed: bool) -> DraftDenseQuant {
+        if let Some(codebook) = self.codebook {
+            return codebook;
+        }
         if packed {
             self.dense
-        } else {
+        } else if self.dense == DraftDenseQuant::Native {
             DraftDenseQuant::Native
+        } else {
+            DraftDenseQuant::W8
         }
     }
 
     pub const fn new(dense: DraftDenseQuant) -> Self {
-        Self { dense }
+        Self {
+            dense,
+            codebook: None,
+        }
+    }
+
+    /// Overrides selector codebook storage independently of projection storage.
+    pub const fn with_codebook(self, codebook: DraftDenseQuant) -> Self {
+        Self {
+            dense: self.dense,
+            codebook: Some(codebook),
+        }
     }
 
     /// Parses a `KESTREL_DFLASH2_DENSE_QUANT` value (`none`, `w8`, `w4`).
@@ -83,7 +106,7 @@ impl DraftLoadOptions {
         let dense = Self::parse_dense(text).map_err(|message| {
             DraftRuntimeError::Config(format!("{DENSE_QUANT_ENV}: {message}"))
         })?;
-        Ok(Self { dense })
+        Ok(Self::new(dense))
     }
 
     /// Resolves load options from an explicit override and an environment
@@ -163,7 +186,47 @@ mod selector_tests {
         ] {
             let options = DraftLoadOptions::new(mode);
             assert_eq!(options.codebook_mode(true), mode);
-            assert_eq!(options.codebook_mode(false), DraftDenseQuant::Native);
         }
+    }
+
+    #[test]
+    fn legacy_selector_codebooks_default_to_w8_but_keep_explicit_native() {
+        assert_eq!(
+            DraftLoadOptions::new(DraftDenseQuant::W8).codebook_mode(false),
+            DraftDenseQuant::W8
+        );
+        assert_eq!(
+            DraftLoadOptions::new(DraftDenseQuant::W4).codebook_mode(false),
+            DraftDenseQuant::W8,
+            "W4 projection policy keeps the large selector codebooks at W8"
+        );
+        assert_eq!(
+            DraftLoadOptions::new(DraftDenseQuant::Native).codebook_mode(false),
+            DraftDenseQuant::Native
+        );
+        assert_eq!(
+            DraftLoadOptions::default().codebook_mode(false),
+            DraftDenseQuant::W8
+        );
+    }
+
+    #[test]
+    fn explicit_codebook_override_is_independent_of_projection_mode() {
+        let native_codebooks =
+            DraftLoadOptions::new(DraftDenseQuant::W8).with_codebook(DraftDenseQuant::Native);
+        assert_eq!(native_codebooks.dense, DraftDenseQuant::W8);
+        assert_eq!(
+            native_codebooks.codebook_mode(false),
+            DraftDenseQuant::Native
+        );
+        assert_eq!(
+            native_codebooks.codebook_mode(true),
+            DraftDenseQuant::Native
+        );
+
+        let w8_codebooks =
+            DraftLoadOptions::new(DraftDenseQuant::Native).with_codebook(DraftDenseQuant::W8);
+        assert_eq!(w8_codebooks.codebook_mode(false), DraftDenseQuant::W8);
+        assert_eq!(w8_codebooks.codebook_mode(true), DraftDenseQuant::W8);
     }
 }

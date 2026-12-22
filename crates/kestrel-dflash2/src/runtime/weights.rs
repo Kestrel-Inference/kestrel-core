@@ -391,7 +391,10 @@ pub(super) fn load(
         mode,
     )?;
     // Explicit compact storage also covers the large selector dictionaries
-    // of packed models. Native and legacy checkpoints retain dense tables.
+    // of packed models. Legacy checkpoints use W8 codebooks whenever dense
+    // quantization is enabled; an explicit Native policy keeps dense tables.
+    // Restricted draft vocabularies map dynamic context rows back to real
+    // token ids, so selectors always use the full token-id codebooks.
     let codebook_mode = options.codebook_mode(config.nvfp4);
     let predecessor_codebook = loader.load_matrix(
         "candidate_selector.predecessor_codebook",

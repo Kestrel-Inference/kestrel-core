@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod expert_pool;
+mod prevalidated;
 
 pub use expert_pool::{
     ExpertPool, ExpertPoolLayout, ExpertUpload, HostQuantKind, HostQuantMatrix,
@@ -12,10 +13,9 @@ use std::ptr::null_mut;
 use std::sync::Arc;
 
 use kestrel_backend_abi::{
-    KESTREL_ATTENTION_FLAG_CAUSAL, KESTREL_MOE_FLAG_NORM_TOPK_PROB, KESTREL_ROPE_FLAG_INTERLEAVED,
-    KestrelAddArgs, KestrelArgmaxArgs, KestrelAttentionArgs, KestrelEmbeddingArgs, KestrelGemmArgs,
-    KestrelKvWriteArgs, KestrelMoeForwardArgs, KestrelPreparedWeight, KestrelRmsNormArgs,
-    KestrelRopeArgs, KestrelSampleArgs, KestrelSigmoidMulArgs, KestrelSiluMulArgs,
+    KESTREL_MOE_FLAG_NORM_TOPK_PROB, KestrelAddArgs, KestrelArgmaxArgs, KestrelGemmArgs,
+    KestrelMoeForwardArgs, KestrelPreparedWeight, KestrelRmsNormArgs, KestrelSampleArgs,
+    KestrelSigmoidMulArgs, KestrelSiluMulArgs,
 };
 
 use crate::error::BackendError;
@@ -356,25 +356,6 @@ impl Context {
         check_status("memset_bytes", status)
     }
 
-    pub fn embedding_lookup(
-        &self,
-        stream: &Stream,
-        args: &EmbeddingArgs<'_>,
-    ) -> Result<(), BackendError> {
-        self.validate_stream(stream)?;
-        self.validate_prepared_weight(args.weight)?;
-        self.validate_view(&args.token_ids)?;
-        self.validate_view(&args.out)?;
-        let mut raw = KestrelEmbeddingArgs::new();
-        raw.weight = args.weight.raw();
-        raw.token_ids = args.token_ids.raw();
-        raw.out = args.out.raw();
-        let call = require_fn(self.inner.api().embedding_lookup, "embedding_lookup")?;
-        // SAFETY: all handles are live and belong to this context; raw is initialized on stack.
-        let status = unsafe { call(self.inner.raw(), stream.raw(), &raw) };
-        check_status("embedding_lookup", status)
-    }
-
     pub fn rms_norm(&self, stream: &Stream, args: &RmsNormArgs<'_>) -> Result<(), BackendError> {
         self.validate_stream(stream)?;
         self.validate_view(&args.input)?;
@@ -421,82 +402,6 @@ impl Context {
         // SAFETY: all handles are live and belong to this context; raw is initialized on stack.
         let status = unsafe { call(self.inner.raw(), stream.raw(), &raw) };
         check_status("silu_and_mul", status)
-    }
-
-    pub fn rope(&self, stream: &Stream, args: &RopeArgs<'_>) -> Result<(), BackendError> {
-        self.validate_stream(stream)?;
-        self.validate_view(&args.q)?;
-        self.validate_optional_view(args.k.as_ref())?;
-        self.validate_view(&args.positions)?;
-        self.validate_view(&args.cos_sin_cache)?;
-        let mut raw = KestrelRopeArgs::new();
-        raw.q = args.q.raw();
-        raw.k = raw_optional(args.k.as_ref());
-        raw.positions = args.positions.raw();
-        raw.cos_sin_cache = args.cos_sin_cache.raw();
-        raw.rotary_dim = args.rotary_dim;
-        raw.flags = if args.interleaved {
-            KESTREL_ROPE_FLAG_INTERLEAVED
-        } else {
-            0
-        };
-        let call = require_fn(self.inner.api().rope, "rope")?;
-        // SAFETY: all handles are live and belong to this context; raw is initialized on stack.
-        let status = unsafe { call(self.inner.raw(), stream.raw(), &raw) };
-        check_status("rope", status)
-    }
-
-    pub fn kv_cache_write(
-        &self,
-        stream: &Stream,
-        args: &KvCacheWriteArgs<'_>,
-    ) -> Result<(), BackendError> {
-        self.validate_stream(stream)?;
-        self.validate_view(&args.k_cache)?;
-        self.validate_view(&args.v_cache)?;
-        self.validate_view(&args.k)?;
-        self.validate_view(&args.v)?;
-        self.validate_view(&args.slot_mapping)?;
-        let mut raw = KestrelKvWriteArgs::new();
-        raw.k_cache = args.k_cache.raw();
-        raw.v_cache = args.v_cache.raw();
-        raw.k = args.k.raw();
-        raw.v = args.v.raw();
-        raw.slot_mapping = args.slot_mapping.raw();
-        let call = require_fn(self.inner.api().kv_cache_write, "kv_cache_write")?;
-        // SAFETY: all handles are live and belong to this context; raw is initialized on stack.
-        let status = unsafe { call(self.inner.raw(), stream.raw(), &raw) };
-        check_status("kv_cache_write", status)
-    }
-
-    pub fn paged_attention_prefill(
-        &self,
-        stream: &Stream,
-        args: &PagedAttentionArgs<'_>,
-    ) -> Result<(), BackendError> {
-        let raw = self.prepare_attention_args(stream, args)?;
-        let call = require_fn(
-            self.inner.api().paged_attention_prefill,
-            "paged_attention_prefill",
-        )?;
-        // SAFETY: all handles are live and belong to this context; raw is initialized on stack.
-        let status = unsafe { call(self.inner.raw(), stream.raw(), &raw) };
-        check_status("paged_attention_prefill", status)
-    }
-
-    pub fn paged_attention_decode(
-        &self,
-        stream: &Stream,
-        args: &PagedAttentionArgs<'_>,
-    ) -> Result<(), BackendError> {
-        let raw = self.prepare_attention_args(stream, args)?;
-        let call = require_fn(
-            self.inner.api().paged_attention_decode,
-            "paged_attention_decode",
-        )?;
-        // SAFETY: all handles are live and belong to this context; raw is initialized on stack.
-        let status = unsafe { call(self.inner.raw(), stream.raw(), &raw) };
-        check_status("paged_attention_decode", status)
     }
 
     pub fn gemm(&self, stream: &Stream, args: &GemmArgs<'_>) -> Result<(), BackendError> {
@@ -660,41 +565,6 @@ impl Context {
         // and the expert pointer arrays remain alive for the duration of the call.
         let status = unsafe { call(self.inner.raw(), stream.raw(), &raw) };
         check_status("moe_forward", status)
-    }
-
-    fn prepare_attention_args(
-        &self,
-        stream: &Stream,
-        args: &PagedAttentionArgs<'_>,
-    ) -> Result<KestrelAttentionArgs, BackendError> {
-        self.validate_stream(stream)?;
-        self.validate_view(&args.q)?;
-        self.validate_view(&args.k_cache)?;
-        self.validate_view(&args.v_cache)?;
-        self.validate_view(&args.out)?;
-        self.validate_view(&args.block_table)?;
-        self.validate_view(&args.seq_lens)?;
-        self.validate_optional_view(args.query_lens.as_ref())?;
-        let mut raw = KestrelAttentionArgs::new();
-        raw.q = args.q.raw();
-        raw.k_cache = args.k_cache.raw();
-        raw.v_cache = args.v_cache.raw();
-        raw.out = args.out.raw();
-        raw.block_table = args.block_table.raw();
-        raw.seq_lens = args.seq_lens.raw();
-        raw.query_lens = raw_optional(args.query_lens.as_ref());
-        raw.softmax_scale = args.softmax_scale;
-        raw.sliding_window = args.sliding_window;
-        raw.num_q_heads = args.num_q_heads;
-        raw.num_kv_heads = args.num_kv_heads;
-        raw.head_dim = args.head_dim;
-        raw.block_size = args.block_size;
-        raw.flags = if args.causal {
-            KESTREL_ATTENTION_FLAG_CAUSAL
-        } else {
-            0
-        };
-        Ok(raw)
     }
 }
 
