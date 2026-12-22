@@ -14,6 +14,7 @@ const STAGING_FLOATS: usize = 1024 * 1024 / size_of::<f32>();
 pub(super) struct RopeCache {
     limit: usize,
     table: Option<Table>,
+    generation: u64,
 }
 
 struct Table {
@@ -43,7 +44,11 @@ impl RopeCache {
         config: &DraftConfig,
         limit: usize,
     ) -> Result<Self, ModelError> {
-        let mut cache = Self { limit, table: None };
+        let mut cache = Self {
+            limit,
+            table: None,
+            generation: 0,
+        };
         cache.ensure(ctx, stream, config, 0)?;
         Ok(cache)
     }
@@ -82,7 +87,12 @@ impl RopeCache {
             offset += to_u64(bytes.len(), "rope upload bytes")?;
         }
         self.table = Some(Table { positions, buffer });
+        self.generation = self.generation.wrapping_add(1);
         Ok(())
+    }
+
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub(super) fn view(&self, head_dim: u64) -> Result<TensorView<'_>, ModelError> {

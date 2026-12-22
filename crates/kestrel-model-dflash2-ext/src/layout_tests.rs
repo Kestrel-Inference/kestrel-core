@@ -2,9 +2,12 @@ use core::mem::{align_of, offset_of, size_of};
 
 use crate::{
     KESTREL_DFLASH2_EXT_NAME, KESTREL_DFLASH2_EXT_V1_SIZE, KESTREL_DFLASH2_EXT_VERSION,
-    KestrelDflash2AttentionArgs, KestrelDflash2ConvArgs, KestrelDflash2ExtensionV1,
-    KestrelDflash2SelectorArgs, KestrelTensorView, empty_dflash2_attention_args,
-    empty_dflash2_conv_args, empty_dflash2_extension_v1, empty_dflash2_selector_args,
+    KESTREL_DFLASH2_FAST_EXT_NAME, KESTREL_DFLASH2_FAST_EXT_V1_SIZE,
+    KESTREL_DFLASH2_FAST_EXT_VERSION, KestrelDflash2AttentionArgs, KestrelDflash2ConvArgs,
+    KestrelDflash2ExtensionV1, KestrelDflash2FastExtensionV1, KestrelDflash2SelectorArgs,
+    KestrelDflash2TableGemmArgs, KestrelDflash2TopkMergeArgs, KestrelTensorView,
+    empty_dflash2_attention_args, empty_dflash2_conv_args, empty_dflash2_extension_v1,
+    empty_dflash2_fast_extension_v1, empty_dflash2_selector_args,
 };
 
 #[test]
@@ -200,4 +203,64 @@ fn dflash2_default_matches_new() {
         empty_dflash2_selector_args().struct_size,
         KestrelDflash2SelectorArgs::new().struct_size
     );
+}
+
+#[test]
+fn dflash2_fast_args_and_extension_layout() {
+    assert_eq!(align_of::<KestrelDflash2TableGemmArgs>(), 8);
+    assert_eq!(size_of::<KestrelDflash2TableGemmArgs>(), 408);
+    assert_eq!(offset_of!(KestrelDflash2TableGemmArgs, struct_size), 0);
+    assert_eq!(offset_of!(KestrelDflash2TableGemmArgs, flags), 4);
+    assert_eq!(offset_of!(KestrelDflash2TableGemmArgs, table), 8);
+    assert_eq!(offset_of!(KestrelDflash2TableGemmArgs, row_ids), 16);
+    assert_eq!(offset_of!(KestrelDflash2TableGemmArgs, input), 144);
+    assert_eq!(offset_of!(KestrelDflash2TableGemmArgs, out), 272);
+    assert_eq!(offset_of!(KestrelDflash2TableGemmArgs, rows), 400);
+    assert_eq!(offset_of!(KestrelDflash2TableGemmArgs, columns), 404);
+
+    assert_eq!(align_of::<KestrelDflash2TopkMergeArgs>(), 8);
+    assert_eq!(size_of::<KestrelDflash2TopkMergeArgs>(), 1048);
+    assert_eq!(offset_of!(KestrelDflash2TopkMergeArgs, struct_size), 0);
+    assert_eq!(offset_of!(KestrelDflash2TopkMergeArgs, flags), 4);
+    assert_eq!(offset_of!(KestrelDflash2TopkMergeArgs, base_ids), 8);
+    assert_eq!(offset_of!(KestrelDflash2TopkMergeArgs, base_values), 136);
+    assert_eq!(offset_of!(KestrelDflash2TopkMergeArgs, context_ids), 264);
+    assert_eq!(offset_of!(KestrelDflash2TopkMergeArgs, context_values), 392);
+    assert_eq!(offset_of!(KestrelDflash2TopkMergeArgs, base_tokens), 520);
+    assert_eq!(offset_of!(KestrelDflash2TopkMergeArgs, context_tokens), 648);
+    assert_eq!(offset_of!(KestrelDflash2TopkMergeArgs, out_ids), 776);
+    assert_eq!(offset_of!(KestrelDflash2TopkMergeArgs, out_values), 904);
+    assert_eq!(offset_of!(KestrelDflash2TopkMergeArgs, rows), 1032);
+    assert_eq!(offset_of!(KestrelDflash2TopkMergeArgs, base_k), 1036);
+    assert_eq!(offset_of!(KestrelDflash2TopkMergeArgs, context_k), 1040);
+    assert_eq!(offset_of!(KestrelDflash2TopkMergeArgs, top_k), 1044);
+
+    assert_eq!(align_of::<KestrelDflash2FastExtensionV1>(), 8);
+    assert_eq!(size_of::<KestrelDflash2FastExtensionV1>(), 24);
+    assert_eq!(offset_of!(KestrelDflash2FastExtensionV1, struct_size), 0);
+    assert_eq!(offset_of!(KestrelDflash2FastExtensionV1, version), 4);
+    assert_eq!(
+        offset_of!(KestrelDflash2FastExtensionV1, dflash2_table_gemm),
+        8
+    );
+    assert_eq!(
+        offset_of!(KestrelDflash2FastExtensionV1, dflash2_topk_merge),
+        16
+    );
+    assert_eq!(
+        KESTREL_DFLASH2_FAST_EXT_NAME.to_bytes(),
+        b"dflash2.fast.ops"
+    );
+    assert_eq!(KESTREL_DFLASH2_FAST_EXT_VERSION, 1);
+    assert_eq!(KESTREL_DFLASH2_FAST_EXT_V1_SIZE, 24);
+    let empty = empty_dflash2_fast_extension_v1();
+    assert_eq!(empty.struct_size, 24);
+    assert!(empty.dflash2_table_gemm.is_none());
+    assert!(empty.dflash2_topk_merge.is_none());
+    let args = KestrelDflash2TableGemmArgs::new();
+    assert_eq!(args.struct_size, 408);
+    assert!(args.table.is_null());
+    let merge = KestrelDflash2TopkMergeArgs::new();
+    assert_eq!(merge.struct_size, 1048);
+    assert!(merge.base_ids.buffer.is_null());
 }

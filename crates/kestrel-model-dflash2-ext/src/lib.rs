@@ -233,8 +233,17 @@ impl_default_via_new!(
     KestrelDflash2ExtensionV1,
 );
 
+mod fast_ext;
+mod fast_ops;
 mod ops;
 
+pub use fast_ext::{
+    KESTREL_DFLASH2_FAST_EXT_NAME, KESTREL_DFLASH2_FAST_EXT_V1_SIZE,
+    KESTREL_DFLASH2_FAST_EXT_VERSION, KESTREL_DFLASH2_FAST_FLAG_INPUTS_PREVALIDATED,
+    KESTREL_DFLASH2_FAST_FLAG_SUPPORTED_MASK, KestrelDflash2FastExtensionV1,
+    KestrelDflash2TableGemmArgs, KestrelDflash2TopkMergeArgs, empty_dflash2_fast_extension_v1,
+};
+pub use fast_ops::{Dflash2FastOps, TableGemmArgs, TopkMergeArgs};
 pub use ops::{Dflash2AttentionArgs, Dflash2ConvArgs, Dflash2Ops, Dflash2SelectorArgs};
 
 #[cfg(test)]

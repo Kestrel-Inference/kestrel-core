@@ -7,10 +7,10 @@ use kestrel_backend::{
 };
 
 use crate::{
-    KESTREL_QSA_INDEXER_FLAG_INTERLEAVED, KESTREL_QWEN4_FLAG_INPUTS_PREVALIDATED,
-    KESTREL_QWEN4_QSA_EXT_NAME, KESTREL_QWEN4_QSA_EXT_V1_SIZE, KESTREL_QWEN4_QSA_EXT_VERSION,
-    KestrelQsaAttentionArgs, KestrelQsaIndexerArgs, KestrelQwen4QsaExtensionV1,
-    prevalidated_flag_rejected,
+    KESTREL_QSA_INDEXER_FLAG_INTERLEAVED, KESTREL_QSA_INDEXER_FLAG_STATE_ONLY,
+    KESTREL_QWEN4_FLAG_INPUTS_PREVALIDATED, KESTREL_QWEN4_QSA_EXT_NAME,
+    KESTREL_QWEN4_QSA_EXT_V1_SIZE, KESTREL_QWEN4_QSA_EXT_VERSION, KestrelQsaAttentionArgs,
+    KestrelQsaIndexerArgs, KestrelQwen4QsaExtensionV1, prevalidated_flag_rejected,
 };
 
 /// Safe mirror of `KestrelQsaIndexerArgs`: sparse QSA indexer state update,
@@ -89,7 +89,7 @@ impl Qwen4QsaOps {
         stream: &Stream,
         args: &QsaIndexerArgs<'_>,
     ) -> Result<(), BackendError> {
-        self.qsa_indexer_with_flags(context, stream, args, false)
+        self.qsa_indexer_with_flags(context, stream, args, false, false)
     }
 
     /// Sparse QSA indexer with caller-prevalidated metadata.
@@ -107,7 +107,29 @@ impl Qwen4QsaOps {
         stream: &Stream,
         args: &QsaIndexerArgs<'_>,
     ) -> Result<(), BackendError> {
-        self.qsa_indexer_with_flags(context, stream, args, true)
+        self.qsa_indexer_with_flags(context, stream, args, true, false)
+    }
+
+    /// State-only QSA indexer update: updates pooled/tail indexer state while
+    /// skipping score top-k selection and the selected-token output.
+    pub fn qsa_indexer_state_only(
+        &self,
+        context: &Context,
+        stream: &Stream,
+        args: &QsaIndexerArgs<'_>,
+    ) -> Result<(), BackendError> {
+        self.qsa_indexer_with_flags(context, stream, args, false, true)
+    }
+
+    /// State-only QSA indexer with caller-prevalidated metadata (see
+    /// [`Self::qsa_indexer_prevalidated`]).
+    pub fn qsa_indexer_state_only_prevalidated(
+        &self,
+        context: &Context,
+        stream: &Stream,
+        args: &QsaIndexerArgs<'_>,
+    ) -> Result<(), BackendError> {
+        self.qsa_indexer_with_flags(context, stream, args, true, true)
     }
 
     fn qsa_indexer_with_flags(
@@ -116,6 +138,7 @@ impl Qwen4QsaOps {
         stream: &Stream,
         args: &QsaIndexerArgs<'_>,
         prevalidated: bool,
+        state_only: bool,
     ) -> Result<(), BackendError> {
         context.validate_stream(stream)?;
         validate_views(
@@ -162,6 +185,9 @@ impl Qwen4QsaOps {
         };
         if prevalidated {
             raw.flags |= KESTREL_QWEN4_FLAG_INPUTS_PREVALIDATED;
+        }
+        if state_only {
+            raw.flags |= KESTREL_QSA_INDEXER_FLAG_STATE_ONLY;
         }
         let call = require_qsa_fn(self.table.qsa_indexer, "qsa_indexer")?;
         // SAFETY: context/stream and all tensor handles belong to the same live context

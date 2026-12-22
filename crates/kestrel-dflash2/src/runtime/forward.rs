@@ -125,6 +125,7 @@ impl DraftRuntime {
         self.workspace
             .rope_cache
             .ensure(ctx, stream, config, rope_needed)?;
+        let rope_generation = self.workspace.rope_cache.generation();
         self.workspace.upload_block_metadata(
             ctx,
             stream,
@@ -138,6 +139,14 @@ impl DraftRuntime {
             uniform_values,
         )?;
         self.refresh_context_rows(ctx, stream, slot, anchor_token_id, target_lm_head)?;
+        self.run_draft_prefix(
+            ctx,
+            stream,
+            target_embed,
+            rows_total,
+            ring_offset,
+            rope_generation,
+        )?;
         let pass = DraftPass {
             ctx,
             stream,
@@ -145,11 +154,6 @@ impl DraftRuntime {
             rows: rows_total as u64,
             ring_offset,
         };
-        pass.embed(target_embed)?;
-        for (index, layer) in self.weights.layers.iter().enumerate() {
-            pass.attention(index, layer)?;
-            pass.feed_forward(layer)?;
-        }
         pass.select(
             target_lm_head,
             anchor_token_id,
@@ -218,6 +222,127 @@ fn sampling_uniforms(
         }
     }
     Ok(Some(values))
+}
+
+impl DraftRuntime {
+    fn prefix_emit(
+        &self,
+        ctx: &Context,
+        stream: &Stream,
+        target_embed: &PreparedWeight,
+        rows_total: usize,
+        ring_offset: u64,
+    ) -> Result<(), ModelError> {
+        let pass = DraftPass {
+            ctx,
+            stream,
+            draft: self,
+            rows: rows_total as u64,
+            ring_offset,
+        };
+        pass.embed(target_embed)?;
+        for (index, layer) in self.weights.layers.iter().enumerate() {
+            pass.attention(index, layer)?;
+            pass.feed_forward(layer)?;
+        }
+        Ok(())
+    }
+
+    /// Runs the fixed-shape draft prefix eagerly on the first occurrence of a
+    /// geometry, captures it on the second, and replays the cached graph after
+    /// that. Metadata and context-row uploads happen before this call, so the
+    /// captured kernels read fresh device buffers on every replay.
+    fn run_draft_prefix(
+        &mut self,
+        ctx: &Context,
+        stream: &Stream,
+        target_embed: &PreparedWeight,
+        rows_total: usize,
+        ring_offset: u64,
+        rope_generation: u64,
+    ) -> Result<(), ModelError> {
+        use super::graph_cache::{DraftGraphDecision, DraftGraphKey};
+
+        let key = DraftGraphKey {
+            rows_total,
+            ring_offset,
+            rope_generation,
+        };
+        let decision = self.draft_graphs.decide(key);
+        match decision {
+            DraftGraphDecision::Eager => {
+                self.prefix_emit(ctx, stream, target_embed, rows_total, ring_offset)
+            }
+            DraftGraphDecision::Warm => {
+                self.prefix_emit(ctx, stream, target_embed, rows_total, ring_offset)?;
+                self.draft_graphs.set_warmed(key);
+                Ok(())
+            }
+            DraftGraphDecision::Replay => {
+                let replay = match self.draft_graphs.graph(key) {
+                    Some(graph) => ctx.graph_launch(stream, graph),
+                    None => {
+                        self.draft_graphs.disable();
+                        return self.prefix_emit(
+                            ctx,
+                            stream,
+                            target_embed,
+                            rows_total,
+                            ring_offset,
+                        );
+                    }
+                };
+                match replay {
+                    Ok(()) => Ok(()),
+                    Err(_) => {
+                        self.draft_graphs.disable();
+                        self.prefix_emit(ctx, stream, target_embed, rows_total, ring_offset)
+                    }
+                }
+            }
+            DraftGraphDecision::Capture => {
+                if ctx.stream_begin_capture(stream).is_err() {
+                    self.draft_graphs.disable();
+                    return self.prefix_emit(ctx, stream, target_embed, rows_total, ring_offset);
+                }
+                let emitted = self.prefix_emit(ctx, stream, target_embed, rows_total, ring_offset);
+                let ended = ctx.stream_end_capture(stream);
+                match (emitted, ended) {
+                    (Ok(()), Ok(graph)) => match ctx.graph_launch(stream, &graph) {
+                        Ok(()) => {
+                            self.draft_graphs.store_graph(key, graph);
+                            Ok(())
+                        }
+                        Err(_) => {
+                            let _ = ctx.graph_destroy(graph);
+                            self.draft_graphs.disable();
+                            self.prefix_emit(ctx, stream, target_embed, rows_total, ring_offset)
+                        }
+                    },
+                    (Ok(()), Err(_)) => {
+                        let _ = stream.sync();
+                        self.draft_graphs.disable();
+                        self.prefix_emit(ctx, stream, target_embed, rows_total, ring_offset)
+                    }
+                    (Err(error), ended) => {
+                        match ended {
+                            Ok(graph) => {
+                                let _ = ctx.graph_destroy(graph);
+                            }
+                            Err(_) => {
+                                let _ = stream.sync();
+                            }
+                        }
+                        self.draft_graphs.disable();
+                        match self.prefix_emit(ctx, stream, target_embed, rows_total, ring_offset) {
+                            Ok(()) => Ok(()),
+                            Err(_) => Err(error),
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl DraftPass<'_> {

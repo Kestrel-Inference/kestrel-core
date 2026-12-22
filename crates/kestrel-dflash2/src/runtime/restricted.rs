@@ -5,7 +5,7 @@
 
 use kestrel_backend::{Context, PreparedWeight, Stream, TopkArgs};
 use kestrel_backend_abi::{KESTREL_DTYPE_F32, KESTREL_DTYPE_UINT32};
-use kestrel_model_dflash2_ext::Dflash2SelectorArgs;
+use kestrel_model_dflash2_ext::{Dflash2SelectorArgs, TopkMergeArgs};
 
 use super::common::{DraftPass, backend_error, to_u32, view, view_at};
 use super::vocab_context::{TopkSide, merge_topk_rows};
@@ -28,6 +28,12 @@ impl DraftRuntime {
         rows.note_anchor(slot, anchor_token_id, vocab)?;
         rows.refresh(ctx, stream, slot, target_lm_head)
     }
+}
+
+#[derive(Clone, Copy)]
+struct MergeTailBytes {
+    base: usize,
+    context: usize,
 }
 
 impl DraftPass<'_> {
@@ -59,7 +65,7 @@ impl DraftPass<'_> {
             .as_ref()
             .ok_or_else(|| ModelError::Backend("restricted draft vocab is missing".into()))?;
         let head_columns_u64 = vocab.len() as u64;
-        let aligned_u64 = vocab.aligned_len() as u64;
+        let aligned_u64 = head_columns_u64;
         self.gemm_view(
             view_at(&ws.final_hidden, dtype, &[proposal_rows_u64, h], row_bytes)?,
             head,
@@ -114,17 +120,32 @@ impl DraftPass<'_> {
             &[proposal_rows_u64, head_columns_u64],
             compact_offset,
         )?;
+        let (out_indices, out_values) = if draft.fast_ops.is_some() {
+            let rows_state = draft
+                .context_rows
+                .as_ref()
+                .ok_or_else(|| ModelError::Backend("draft context rows are missing".into()))?;
+            (
+                rows_state.base_topk_ids_view(proposal_rows_u64, top_k_u64)?,
+                rows_state.base_topk_values_view(proposal_rows_u64, top_k_u64)?,
+            )
+        } else {
+            (
+                ws.candidate_ids_view(proposal_rows_u64, top_k_u64)?,
+                view(
+                    &ws.topk_logits,
+                    KESTREL_DTYPE_F32,
+                    &[proposal_rows_u64, top_k_u64],
+                )?,
+            )
+        };
         self.ctx
             .topk(
                 self.stream,
                 &TopkArgs {
                     logits: base_logits,
-                    out_indices: ws.candidate_ids_view(proposal_rows_u64, top_k_u64)?,
-                    out_values: Some(view(
-                        &ws.topk_logits,
-                        KESTREL_DTYPE_F32,
-                        &[proposal_rows_u64, top_k_u64],
-                    )?),
+                    out_indices,
+                    out_values: Some(out_values),
                     rows: to_u32(proposal_rows_u64, "rows")?,
                     vocab: to_u32(head_columns_u64, "vocab")?,
                     k: to_u32(top_k_u64, "k")?,
@@ -194,7 +215,7 @@ impl DraftPass<'_> {
         proposal_rows: usize,
         top_k: usize,
         context_k: usize,
-    ) -> Result<(usize, usize), ModelError> {
+    ) -> Result<MergeTailBytes, ModelError> {
         let draft = self.draft;
         let ws = &draft.workspace;
         let layout = ws.selector_layout;
@@ -247,7 +268,10 @@ impl DraftPass<'_> {
                 context_bytes_u64,
             )?;
         }
-        Ok((base_bytes, context_bytes))
+        Ok(MergeTailBytes {
+            base: base_bytes,
+            context: context_bytes,
+        })
     }
 
     fn restricted_merge_upload(
@@ -256,9 +280,12 @@ impl DraftPass<'_> {
         top_k: usize,
         context_k: usize,
         slot: usize,
-        base_bytes: usize,
-        context_bytes: usize,
+        bytes: MergeTailBytes,
     ) -> Result<(), ModelError> {
+        let MergeTailBytes {
+            base: base_bytes,
+            context: context_bytes,
+        } = bytes;
         let draft = self.draft;
         let ws = &draft.workspace;
         let layout = ws.selector_layout;
@@ -344,6 +371,56 @@ impl DraftPass<'_> {
             .map_err(backend_error)
     }
 
+    fn restricted_merge_fast(
+        &self,
+        proposal_rows: usize,
+        top_k: usize,
+        context_k: usize,
+        slot: usize,
+    ) -> Result<(), ModelError> {
+        let draft = self.draft;
+        let ws = &draft.workspace;
+        let rows_state = draft
+            .context_rows
+            .as_ref()
+            .ok_or_else(|| ModelError::Backend("draft context rows are missing".into()))?;
+        let _ = rows_state
+            .slots
+            .get(slot)
+            .ok_or_else(|| ModelError::Backend(format!("draft context slot {slot} is missing")))?;
+        let fast = draft
+            .fast_ops
+            .as_ref()
+            .ok_or_else(|| ModelError::Backend("draft fast ops are missing".into()))?;
+        let proposal_rows_u64 = proposal_rows as u64;
+        let top_k_u64 = top_k as u64;
+        let context_k_u64 = context_k as u64;
+        fast.topk_merge_prevalidated(
+            self.ctx,
+            self.stream,
+            &TopkMergeArgs {
+                base_ids: rows_state.base_topk_ids_view(proposal_rows_u64, top_k_u64)?,
+                base_values: rows_state.base_topk_values_view(proposal_rows_u64, top_k_u64)?,
+                context_ids: rows_state.context_topk_ids_view(proposal_rows_u64, context_k_u64)?,
+                context_values: rows_state
+                    .context_topk_values_view(proposal_rows_u64, context_k_u64)?,
+                base_tokens: rows_state.base_tokens_view()?,
+                context_tokens: rows_state.context_token_map_view()?,
+                out_ids: ws.candidate_ids_view(proposal_rows_u64, top_k_u64)?,
+                out_values: view(
+                    &ws.topk_logits,
+                    KESTREL_DTYPE_F32,
+                    &[proposal_rows_u64, top_k_u64],
+                )?,
+                rows: to_u32(proposal_rows_u64, "rows")?,
+                base_k: to_u32(top_k_u64, "base_k")?,
+                context_k: to_u32(context_k_u64, "context_k")?,
+                top_k: to_u32(top_k_u64, "top_k")?,
+            },
+        )
+        .map_err(backend_error)
+    }
+
     pub(super) fn select_restricted(
         &self,
         anchor_token_id: u32,
@@ -361,16 +438,12 @@ impl DraftPass<'_> {
         let top_k_u64 = top_k as u64;
         self.restricted_base_topk()?;
         let context_k = self.restricted_context_topk(slot)?;
-        let (base_bytes, context_bytes) =
-            self.restricted_stage_merge(proposal_rows, top_k, context_k)?;
-        self.restricted_merge_upload(
-            proposal_rows,
-            top_k,
-            context_k,
-            slot,
-            base_bytes,
-            context_bytes,
-        )?;
+        if draft.fast_ops.is_some() {
+            self.restricted_merge_fast(proposal_rows, top_k, context_k, slot)?;
+        } else {
+            let bytes = self.restricted_stage_merge(proposal_rows, top_k, context_k)?;
+            self.restricted_merge_upload(proposal_rows, top_k, context_k, slot, bytes)?;
+        }
         self.gemm_view(
             view_at(&ws.final_hidden, dtype, &[proposal_rows_u64, h], row_bytes)?,
             &draft.weights.selector_hidden_projection,

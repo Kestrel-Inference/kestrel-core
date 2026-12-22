@@ -118,13 +118,21 @@ pub(super) struct DraftContextRows {
     pub(super) topk_vals: Buffer,
     /// Scratch for [base ids, base vals, context ids, context vals].
     pub(super) merge: Buffer,
+    /// Device token-id map for the static base vocabulary (fast path only).
+    pub(super) base_tokens: Option<Buffer>,
+    /// Device token-id map for the active context rows (fast path only).
+    pub(super) context_tokens: Option<Buffer>,
+    pub(super) fast: bool,
 }
 
 impl DraftContextRows {
     pub(super) fn new(
         ctx: &Context,
+        stream: &Stream,
         config: &DraftConfig,
         active_slots: usize,
+        fast: bool,
+        vocab_ids: Option<&[u32]>,
     ) -> Result<Self, DraftRuntimeError> {
         let rows_cap = config.block_size.saturating_sub(1).max(1);
         let top_k = config.selector_top_k;
@@ -148,15 +156,41 @@ impl DraftContextRows {
         for _ in 0..active_slots {
             slots.push(ContextSlot::new(MAX_CONTEXT_ROWS));
         }
+        let (token_buf, row_buf, base_tokens, context_tokens) = if fast {
+            let ids = vocab_ids.ok_or_else(|| {
+                DraftRuntimeError::Backend(
+                    "fast draft context rows require a draft vocabulary".into(),
+                )
+            })?;
+            let mut id_bytes = Vec::with_capacity(ids.len() * 4);
+            for &token in ids {
+                id_bytes.extend_from_slice(&token.to_le_bytes());
+            }
+            let base = alloc((ids.len() as u64) * 4)?;
+            ctx.copy_h2d(stream, &id_bytes, &base, 0)
+                .map_err(backend_error)?;
+            let context = alloc((MAX_CONTEXT_ROWS as u64) * 4)?;
+            (
+                alloc(token_bytes)?,
+                alloc(row_bytes)?,
+                Some(base),
+                Some(context),
+            )
+        } else {
+            (alloc(token_bytes)?, alloc(row_bytes)?, None, None)
+        };
         Ok(Self {
             hidden: config.hidden_size,
             vocab_size: config.vocab_size,
             slots,
-            token_buf: alloc(token_bytes)?,
-            row_buf: alloc(row_bytes)?,
+            token_buf,
+            row_buf,
             topk_ids: alloc(topk_bytes)?,
             topk_vals: alloc(topk_bytes)?,
             merge: alloc(merge_bytes)?,
+            base_tokens,
+            context_tokens,
+            fast,
         })
     }
 
@@ -235,6 +269,8 @@ impl DraftContextRows {
             slots,
             token_buf,
             row_buf,
+            context_tokens,
+            fast,
             ..
         } = self;
         let slot_count = slots.len();
@@ -270,6 +306,13 @@ impl DraftContextRows {
         for &token in &state.active {
             id_bytes.extend_from_slice(&token.to_le_bytes());
         }
+        if *fast {
+            let context_tokens = context_tokens.as_ref().ok_or_else(|| {
+                DraftRuntimeError::Backend("fast draft context token buffer is missing".into())
+            })?;
+            ctx.copy_h2d(stream, &id_bytes, context_tokens, 0)
+                .map_err(backend_error)?;
+        }
         ctx.copy_h2d(stream, &id_bytes, token_buf, 0)
             .map_err(backend_error)?;
         let token_view = TensorView::dense(token_buf, KESTREL_DTYPE_UINT32, &[count as u64])
@@ -303,6 +346,72 @@ impl DraftContextRows {
         state.head = Some(ctx.prepare_weight(&weight).map_err(backend_error)?);
         state.dirty = false;
         Ok(())
+    }
+}
+
+impl DraftContextRows {
+    fn view_at<'a>(
+        buffer: &'a Buffer,
+        dtype: u32,
+        shape: &[u64],
+        offset: u64,
+    ) -> Result<TensorView<'a>, DraftRuntimeError> {
+        TensorView::dense_at(buffer, dtype, shape, offset).map_err(backend_error)
+    }
+
+    /// Base top-k candidate indices written into the merge scratch prefix.
+    pub(super) fn base_topk_ids_view(
+        &self,
+        rows: u64,
+        top_k: u64,
+    ) -> Result<TensorView<'_>, DraftRuntimeError> {
+        Self::view_at(&self.merge, KESTREL_DTYPE_UINT32, &[rows, top_k], 0)
+    }
+
+    /// Base top-k candidate scores following the ids in the merge scratch.
+    pub(super) fn base_topk_values_view(
+        &self,
+        rows: u64,
+        top_k: u64,
+    ) -> Result<TensorView<'_>, DraftRuntimeError> {
+        let offset = rows
+            .checked_mul(top_k)
+            .and_then(|elements| elements.checked_mul(4))
+            .ok_or_else(|| DraftRuntimeError::Backend("draft base topk offset overflows".into()))?;
+        Self::view_at(&self.merge, KESTREL_DTYPE_F32, &[rows, top_k], offset)
+    }
+
+    /// Context top-k candidate indices in the dedicated buffer.
+    pub(super) fn context_topk_ids_view(
+        &self,
+        rows: u64,
+        k: u64,
+    ) -> Result<TensorView<'_>, DraftRuntimeError> {
+        Self::view_at(&self.topk_ids, KESTREL_DTYPE_UINT32, &[rows, k], 0)
+    }
+
+    /// Context top-k candidate scores in the dedicated buffer.
+    pub(super) fn context_topk_values_view(
+        &self,
+        rows: u64,
+        k: u64,
+    ) -> Result<TensorView<'_>, DraftRuntimeError> {
+        Self::view_at(&self.topk_vals, KESTREL_DTYPE_F32, &[rows, k], 0)
+    }
+
+    pub(super) fn base_tokens_view(&self) -> Result<TensorView<'_>, DraftRuntimeError> {
+        let buffer = self.base_tokens.as_ref().ok_or_else(|| {
+            DraftRuntimeError::Backend("fast draft base token map is missing".into())
+        })?;
+        let tokens = buffer.len() / 4;
+        Self::view_at(buffer, KESTREL_DTYPE_UINT32, &[tokens], 0)
+    }
+
+    pub(super) fn context_token_map_view(&self) -> Result<TensorView<'_>, DraftRuntimeError> {
+        let buffer = self.context_tokens.as_ref().ok_or_else(|| {
+            DraftRuntimeError::Backend("fast draft context token map is missing".into())
+        })?;
+        Self::view_at(buffer, KESTREL_DTYPE_UINT32, &[MAX_CONTEXT_ROWS as u64], 0)
     }
 }
 

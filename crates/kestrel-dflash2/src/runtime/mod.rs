@@ -14,6 +14,7 @@ mod context;
 mod error;
 mod filter;
 mod forward;
+mod graph_cache;
 mod options;
 mod planning;
 mod restricted;
@@ -34,7 +35,7 @@ pub use planning::{
 pub use vocab::DraftVocab;
 
 use kestrel_backend::{Buffer, Context, PreparedWeight, Stream};
-use kestrel_model_dflash2_ext::Dflash2Ops;
+use kestrel_model_dflash2_ext::{Dflash2FastOps, Dflash2Ops};
 use kestrel_weights::WeightReader;
 
 use crate::DraftConfig;
@@ -124,6 +125,8 @@ pub struct DraftRuntime {
     prefix_slots: usize,
     load_options: DraftLoadOptions,
     dflash2_ops: Dflash2Ops,
+    fast_ops: Option<Dflash2FastOps>,
+    draft_graphs: graph_cache::DraftGraphCache,
     weights: weights::DraftWeights,
     workspace: workspace::DraftWorkspace,
     rings: Vec<workspace::RingKv>,
@@ -131,6 +134,36 @@ pub struct DraftRuntime {
     vocab: Option<DraftVocab>,
     head_subset: Option<PreparedWeight>,
     context_rows: Option<vocab_context::DraftContextRows>,
+}
+
+const FAST_ENV: &str = "KESTREL_DFLASH2_FAST";
+
+fn fast_path_enabled() -> bool {
+    match std::env::var_os(FAST_ENV) {
+        None => true,
+        Some(value) => {
+            let text = value.to_string_lossy();
+            !matches!(
+                text.trim().to_ascii_lowercase().as_str(),
+                "0" | "off" | "false" | "none" | "disable" | "disabled"
+            )
+        }
+    }
+}
+
+const GRAPH_ENV: &str = "KESTREL_DFLASH2_DRAFT_GRAPH";
+
+fn draft_graph_enabled() -> bool {
+    match std::env::var_os(GRAPH_ENV) {
+        None => true,
+        Some(value) => {
+            let text = value.to_string_lossy();
+            !matches!(
+                text.trim().to_ascii_lowercase().as_str(),
+                "0" | "off" | "false" | "none" | "disable" | "disabled"
+            )
+        }
+    }
 }
 
 impl DraftRuntime {
@@ -187,6 +220,11 @@ impl DraftRuntime {
                 "DFlash2 backend dflash2.ops extension is unavailable: {error}"
             ))
         })?;
+        let fast_ops = if fast_path_enabled() {
+            Dflash2FastOps::from_context(ctx).ok()
+        } else {
+            None
+        };
         let ring_span = config
             .sliding_window
             .checked_add(config.block_size)
@@ -223,10 +261,13 @@ impl DraftRuntime {
         let workspace = workspace::allocate(ctx, stream, &config, elem_size, rope_max_positions)?;
         let rings = workspace::allocate_rings(ctx, &config, elem_size, ring_size, total_slots)?;
         let context_rows = match vocab.as_ref() {
-            Some(_) => Some(vocab_context::DraftContextRows::new(
+            Some(vocab) => Some(vocab_context::DraftContextRows::new(
                 ctx,
+                stream,
                 &config,
                 active_slots,
+                fast_ops.is_some(),
+                Some(vocab.ids()),
             )?),
             None => None,
         };
@@ -250,6 +291,8 @@ impl DraftRuntime {
             prefix_slots,
             load_options: options,
             dflash2_ops,
+            fast_ops,
+            draft_graphs: graph_cache::DraftGraphCache::new(draft_graph_enabled()),
             weights,
             workspace,
             rings,

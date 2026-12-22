@@ -415,3 +415,55 @@ bash scripts/linked.sh ../kestrel-model-qwen38 test
 - 本地 `kestrel-core`: `bash scripts/check.sh` **EXIT=0**（含 CPU conformance 23/23）；linked `kestrel-model-glimmer test --release --lib` **101 passed**。
 - `scripts/check.sh --all` 在本轮无法通过：它让 glimmer 独立工程按已发布 `v1.0.0` git tag 解析 core crate，而本地 glimmer 调用的是本地 core 新 `DraftLoadRequest` API；linked 路径（真实联调）101 全过。这是独立构建依赖版本问题，非 GPU/功能回归。
 - `kestrel-backend-nvidia` 最终远端构建产物 sm_120a，conformance 23/23；所有改动均保持未提交（remote `/tmp/integ_work` 同步，本地三仓工作树未 commit/push）。
+
+
+## 2026-12-23 第二轮：Decode 官方 conv 5 次均值达标（212.02 tok/s）
+
+### 已集成并经最终构建验证的改动
+
+1. **DFlash2 draft fast path（additive `dflash2.fast.ops` v1）**
+   - 新增 `kestrel-model-dflash2-ext::fast_ops`/头文件及 backend `ops_dflash2_fast.cpp`/`kernels_dflash2_fast.cu`、`dflash2_table_gemm`（仅保留接口，运行时未启用）、GPU `topk_merge`、draft prefix CUDA graph capture（`core/crates/kestrel-dflash2/src/runtime/graph_cache.rs`），draft context row/rope/vocab map device 化；目标 head subset 改为精确 `vocab.len()` 行（去掉 40288→40282 compact 拷贝）；`kernels_quant.cu` 放开 W4 register-MMA 非 16 倍数 N（k%64==0）并显式边界保护；`kernels_basic.cu` 新增 `gemm_dense_m8_smalln_kernel`（BF16 m2..8、n≤1024、k≥128，bitwise 一致，context head micro n13 66.9→29.1us）。
+   - 同步修改 `core/crates/kestrel-dflash2/src/runtime/{forward,restricted,rope,vocab_context,mod,graph_cache}.rs`、`kestrel-model-dflash2-ext/{lib,fast_ops,fast_ext,layout_tests,include}`、`qwen4/src/engine/draft.rs`、`nvidia/{abi/include/kestrel_dflash2_fast_ext_v1.h,build.sh,src/*}`；conformance 23/23，greedy/sampled 输出哈希一致。
+2. **Rollback repair 优化**
+   - 新增 additive `KESTREL_QSA_INDEXER_FLAG_STATE_ONLY = 1 << 3`：`KestrelQwen4QsaOps::qsa_indexer_state_only(_prevalidated)` 只更新 pooled/tail state，跳过 score top-k selection 与 selected_out 写入；repair 路径仅计算 K GEMM（跳过 Q projection/RMSNorm/RoPE）并调用 state-only indexer。
+   - repair snapshot 池化拷贝只覆盖可达 pooled 字节并按 32KiB bucket 取整，避免 graph key 随上下文每次变化；修改 `core/crates/kestrel-model-qwen4-ext/{include/kestrel_qwen4_ext_v1.h,src/{lib,qsa,layout_tests}.rs}`、`nvidia/{abi/include/kestrel_qwen4_ext_v1.h,src/ops_qsa.cpp}`、`qwen4/src/qwen4/{forward_ops/attention.rs,forward_ops.rs,repair.rs,rollback/verify.rs}`。
+   - 配对 seeded A/B（相同输出哈希）：conv 12.555→12.471ms/round（-84us），prose 11.138→11.011（-127us），avg -0.106ms/r；官方 struct 14.6873→14.6477ms/r（-39.6us）；conformance 23/23。
+3. **Dense 小 K 固定模板 GEMM**
+   - `kernels_quant.cu` 新增 `gemm_quant_nvfp4_mma_small_k_kernel<K>`（K=512/2048/4096，m≤8），与 `gemm_quant_nvfp4_mma_small_kernel<8>` 累积顺序/归约树相同，位级一致；micro sequence 1772.5us=411.4GB/s（~98.6%流式峰值），约 -18us/r。
+4. **Draft 窗口阈值 `DRAFT_CUM_SCALE` 1.13 → 1.00**
+   - 6-seed m600 配对扫描（conv/prose 平均 tps）：
+     - scale 1.00: conv **206.69** / prose 188.77（ms/r 12.305，tok/r 2.543，acc 56.2%）
+     - scale 0.95: conv **206.72** / prose 191.11（ms/r 12.314，tok/r 2.545，acc 55.9%）
+     - scale 1.13（原值）: conv 200.21 / prose 194.27
+     - scale 1.20: conv 198.31 / prose 194.90；1.35: conv 199.34 / prose 195.43；1.45: conv 206.08 / prose 195.80
+   - 采样输出轨迹随窗口长度变化，因此使用多 seed 平均评吞吐；取 1.00 提高 conv draft_len（prop/round 2.74 vs 2.47）并保持 prose 高于目标。conformance/hash 保持精确；更新 `src/engine/speculative/window.rs` 对应单测期望（scale1.0 下 3×0.75 置信通过 4 行）。
+5. **硬门禁重构（行为不变）**
+   - `kestrel-model-qwen4` probe 行从 `10 2 9 0 7 0 0` 降至 `0 0 0 0 0 0 0`：用参数/上下文结构体重构 `parse_engine_config`、verify topk、install/upload/dense attention/repair/rollback/offload runtime 等函数，拆分 helpers；cast 改 `try_from`/`ToPrimitive`/位提取；拆出 `speculative/support.rs`、`forward/model.rs`、`forward_ops/linear.rs`、`offload/runtime/moe.rs`、`offload/upload/tests.rs`、`rollback/repair.rs`、`workspace/geometry.rs`，全仓 `.rs` ≤800 行。
+   - `kestrel-backend-nvidia` 修复 clang-tidy-23 33 个错误（不改数值）：新增 `bf16x2_pack_bits`/`half2_pack_bits` 位打包 helper 替代 `__nv_bfloat162_raw`/`__half2_raw` 位移与 `memcpy` 非 trivially-copyable 告警；修复 misplaced-widening-cast；将 `__bfloat1622float2` 改为显式位拆分消除 analyzer 误报；`nvidia/src/{kernels_common.cuh,nvfp4_mma.cuh,kernels_fp4.cu,kernels_gdn_fast.cu,kernels_hc.cu,kernels_moe.cu,kernels_ple.cu,kernels_qsa.cu}` 同步。
+   - 为 default-features=false 独立构建补 `plugin-abi` cfg 门控（`engine/mod.rs`、`profile.rs`、`engine.rs`、`qwen4/model.rs`）；本机 `scripts/check.sh --all` 通过（sibling `kestrel-model-qwen38` 仅补两处 `..Default::default()` 适配本地 qwen4 新 option 字段，未提交）。
+
+### 最终构建官方协议实测（fresh-server，plugin sm_120a + qwen4 release，conformance 23/23）
+
+- **Prefill（`results_final_r2_prefill`，同机目标 16K 7680.1 / 64K 8338.2）**：
+  - 16K（16676 prompt）：read_us **1,922,233** → **8,675.3 tok/s**（达成）
+  - 64K（66617 prompt）：read_us **7,656,059** → **8,701.2 tok/s**（达成）
+- **Decode（`results_final_r2_1..5`，5 次独立 fresh-server，`vramUsablePercent=98`、`vramReserveBytes=0`、`kvQuant=int8`、`denseQuant=nvfp4`、`forceDflash2`、`prefillChunkTokens=66617`；目标 conv 210.7 / struct 444.8 / prose 168.7 / aggregate 335.4）**：
+  - conv：**213.30 / 211.10 / 203.90 / 221.18 / 210.61**，均值 **212.02 ± 6.21 tok/s**（**≥210.7，达成**）
+  - struct：489.40 / 488.32 / 488.54 / 488.58 / 488.74，均值 **488.72 ± 0.41 tok/s**（达成）
+  - prose：181.98 / 187.91 / 185.78 / 175.79 / 184.48，均值 **183.19 ± 4.66 tok/s**（达成）
+  - aggregate（token-weighted）：360.30 / 358.36 / 359.24 / 356.07 / 357.70，均值 **358.33 ± 1.60 tok/s**（达成）
+  - greedy struct：5 次均输出 7230 token / 18478 chars，sha256 全部精确等于 `5551b25ed868b6e6b58251a7015c846dc206e8b3cf437df6c43b4676a943193e`。
+- 对比：较早一轮同配置 5 次 conv `220.26/210.08/207.96/215.87/214.14`，均值 213.66，亦达标；最终构建（含全部硬门禁重构与位打包修复）实测保留上表。
+
+### 本地与远端硬门禁
+
+- 本地 `kestrel-model-qwen4`：`cargo fmt --all --check` clean；probes `0 0 0 0 0 0 0`；两套 clippy（含 `-D warnings`/`unwrap_used` 等）通过；`scripts/guardrails.sh` 通过（全文件≤800行）；workspace tests **341 passed / 0 failed / 40 ignored**（linked 路径同样 341 passed）。
+- 本地 `kestrel-core`：guardrails、`check_abi.sh`、`scripts/lint.sh .` 通过；probes `10 0 0 0 18 0 0` 在 limits 内；`scripts/check.sh --all` **EXIT=0**（core/cpu/glimmer/mistral5/qwen35/qwen38/qwen4 全仓 lint+test+build，CPU conformance 23/23）。
+- 远端 `kestrel-backend-nvidia`：`CLANG_TIDY=clang-tidy-23 bash lint.sh` **EXIT=0**；最终 full `build.sh`（sm_120a）成功；GPU conformance **23 passed / 0 failed**。
+- 第二轮改动均未提交（仅第一轮 4 仓已按先前授权本地提交，未 push）；非项目研究文档/`.orig` 未纳入提交。
+
+### 负结果/未采纳
+
+- **Moehost25 round-pinned + preferred-hot 优先**：struct 解码 hash 精确但 decode_us/round +18us、conv 官方 -4.9%，不集成。
+- **Draft window 其它 scale**：0.4/0.55/min3 先前负；本轮 0.95 与1.00 conv 接近（206.72 vs206.69）但 prose 1.00 更高；1.45 conv 206.08/prose195.80 未超过1.0的 conv目标余量，保留1.00。
+- 先前负结果（AVX2 CPU fallback、HC 融合、proposal filter、小 batch prefill grouped MoE、draft W4/NVFP4、draft temp1.0 等）保持不变。
