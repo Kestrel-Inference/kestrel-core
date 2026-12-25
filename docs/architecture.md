@@ -50,17 +50,23 @@ output. The backend owns device allocations, transfers and kernels.
 
 `kestrel-model-package` owns the repeated Model Package ABI v1.0 boundary code:
 buffer/retry protocol, panic containment, media validation, engine and
-protocol callbacks, and JSON option value parsers. Model packages implement the
+protocol callbacks, and JSON option value parsers. It also provides
+`export_model_package!` for the plugin query/open exports, shared multimodal
+validation/projection layout helpers (`media_row_layout`,
+`chunk_local_positions`, unique image deduplication and span/index checks), and
+`validate_single_frame_rgb`. Model packages implement the
 `Package` trait (identity, `load_engine`, `create_protocol`) plus a small
 `PackageEngine` implementation for batch generation and stats. Shared engine
 runtime pieces live in `kestrel-engine`: `decode_graph` owns the decode-graph
-warm-up/capture/replay policy and `prefix_cache` owns the byte-bounded prefix
-snapshot LRU and its environment resolution. `kestrel-storage` owns the sparse
-in-memory page cache and the memory/file `TieredPageStore` (bounded async
-prefetch queue and page counters); `kestrel_backend::copy_extension_table`
-validates and copies model extension vtables. The shared `decode_graph` driver
-also owns the replay/capture/eager decision and warm-up bookkeeping, while model
-engines keep only their geometry and forward-call glue.
+warm-up/capture/replay policy, `prefix_cache` owns the byte-bounded prefix
+snapshot LRU and its environment resolution, and `delivery` owns token
+delivery timing and percentile reports. `kestrel-storage` owns the sparse
+in-memory page cache, the memory/file `TieredPageStore` (bounded async prefetch
+queue and page counters), and the cross-platform `read_exact_at` positioned
+read helper; `kestrel_backend::copy_extension_table` validates and copies model
+extension vtables. The shared `decode_graph` driver also owns the
+replay/capture/eager decision and warm-up bookkeeping, while model engines keep
+only their geometry and forward-call glue.
 
 ### Execution and validation boundaries
 
