@@ -45,6 +45,15 @@ pub enum DecodeGraphStep {
     Replay,
 }
 
+/// Decode geometry and model error prefix for one shared decode step.
+#[derive(Debug, Clone, Copy)]
+pub struct DecodeGraphStepSpec<'a> {
+    /// Decode geometry when the step is graph-eligible.
+    pub key: Option<DecodeGraphGeometry>,
+    /// Model name prefixed to backend error messages.
+    pub model_name: &'a str,
+}
+
 #[derive(Debug)]
 struct GraphPolicy {
     enabled: bool,
@@ -357,9 +366,124 @@ fn end_capture(
     }
 }
 
+fn plan_decode_step(
+    key: Option<DecodeGraphGeometry>,
+    decide: impl FnOnce(DecodeGraphGeometry) -> DecodeGraphStep,
+) -> DecodeGraphStep {
+    key.map_or(DecodeGraphStep::Eager, decide)
+}
+
+fn missing_geometry_error(model_name: &str, phase: &str) -> EngineError {
+    EngineError::Backend(format!(
+        "{model_name} decode graph {phase} requires decode geometry"
+    ))
+}
+
+fn inconsistent_cache_error(model_name: &str) -> EngineError {
+    EngineError::Backend(format!("{model_name} decode graph cache is inconsistent"))
+}
+
+fn missing_logits_error(model_name: &str) -> EngineError {
+    EngineError::Backend(format!("{model_name} decode produced no logits"))
+}
+
+/// Runs one decode step under the shared warm-up/capture/replay policy.
+///
+/// `spec` carries the decode geometry when the step is graph-eligible and the
+/// model name prefixed to backend error messages. `replay_metadata` builds the
+/// model's logits metadata on replay success, and `compute` runs the capture
+/// or eager computation (it may run twice when capture falls back to eager).
+pub fn run_decode_step<T, F, R>(
+    runtime: &mut DecodeGraphRuntime,
+    context: &Context,
+    stream: &Stream,
+    spec: DecodeGraphStepSpec<'_>,
+    mut compute: F,
+    replay_metadata: R,
+) -> Result<T, EngineError>
+where
+    F: FnMut(&Context, &Stream) -> Result<T, EngineError>,
+    R: FnOnce() -> T,
+{
+    let DecodeGraphStepSpec { key, model_name } = spec;
+    let step = plan_decode_step(key, |key| runtime.decide(key));
+    let mut output = match step {
+        DecodeGraphStep::Replay => {
+            replay_step(runtime, context, stream, key, model_name, replay_metadata)?
+        }
+        DecodeGraphStep::Capture => {
+            capture_step(runtime, context, stream, key, model_name, &mut compute)?
+        }
+        DecodeGraphStep::Eager => None,
+    };
+    if output.is_none() {
+        let computed = compute(context, stream)?;
+        if let Some(key) = key {
+            runtime.note_warm(key);
+        }
+        output = Some(computed);
+    }
+    output.ok_or_else(|| missing_logits_error(model_name))
+}
+
+fn replay_step<T, R>(
+    runtime: &mut DecodeGraphRuntime,
+    context: &Context,
+    stream: &Stream,
+    key: Option<DecodeGraphGeometry>,
+    model_name: &str,
+    replay_metadata: R,
+) -> Result<Option<T>, EngineError>
+where
+    R: FnOnce() -> T,
+{
+    let Some(key) = key else {
+        return Err(missing_geometry_error(model_name, "replay"));
+    };
+    let launched = {
+        let Some(graph) = runtime.graph(&key) else {
+            return Err(inconsistent_cache_error(model_name));
+        };
+        context.graph_launch(stream, graph)
+    };
+    match launched {
+        Ok(()) => {
+            runtime.note_replay_success();
+            Ok(Some(replay_metadata()))
+        }
+        Err(_) => {
+            runtime.note_replay_failure(key);
+            Ok(None)
+        }
+    }
+}
+
+fn capture_step<T, F>(
+    runtime: &mut DecodeGraphRuntime,
+    context: &Context,
+    stream: &Stream,
+    key: Option<DecodeGraphGeometry>,
+    model_name: &str,
+    compute: &mut F,
+) -> Result<Option<T>, EngineError>
+where
+    F: FnMut(&Context, &Stream) -> Result<T, EngineError>,
+{
+    let Some(key) = key else {
+        return Err(missing_geometry_error(model_name, "capture"));
+    };
+    capture_decode_step(runtime, context, stream, key, |context, stream| {
+        compute(context, stream)
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{DecodeGraphGeometry, DecodeGraphStep, GraphPolicy, MAX_DECODE_GRAPHS};
+    use super::{
+        DecodeGraphGeometry, DecodeGraphRuntime, DecodeGraphStep, GraphPolicy, MAX_DECODE_GRAPHS,
+        inconsistent_cache_error, missing_geometry_error, missing_logits_error, plan_decode_step,
+    };
+    use crate::types::EngineError;
 
     fn geometry(tokens: usize, num_seqs: usize, blocks: usize) -> DecodeGraphGeometry {
         DecodeGraphGeometry::new(tokens, num_seqs, blocks)
@@ -449,5 +573,49 @@ mod tests {
         assert_eq!(policy.decide(second), DecodeGraphStep::Replay);
         policy.mark_unsupported();
         assert_eq!(policy.decide(second), DecodeGraphStep::Eager);
+    }
+
+    #[test]
+    fn driver_plan_uses_eager_without_geometry_and_delegates_decisions() {
+        let mut runtime = DecodeGraphRuntime::new();
+        let key = geometry(1, 1, 4);
+        assert_eq!(
+            plan_decode_step(None, |key| runtime.decide(key)),
+            DecodeGraphStep::Eager
+        );
+        assert_eq!(
+            plan_decode_step(Some(key), |key| runtime.decide(key)),
+            DecodeGraphStep::Eager
+        );
+        runtime.observe_workspace(1);
+        runtime.note_warm(key);
+        assert_eq!(
+            plan_decode_step(Some(key), |key| runtime.decide(key)),
+            DecodeGraphStep::Capture
+        );
+    }
+
+    #[test]
+    fn driver_errors_preserve_model_prefix_and_message() {
+        assert!(matches!(
+            missing_geometry_error("TestModel", "replay"),
+            EngineError::Backend(message)
+                if message == "TestModel decode graph replay requires decode geometry"
+        ));
+        assert!(matches!(
+            missing_geometry_error("TestModel", "capture"),
+            EngineError::Backend(message)
+                if message == "TestModel decode graph capture requires decode geometry"
+        ));
+        assert!(matches!(
+            inconsistent_cache_error("TestModel"),
+            EngineError::Backend(message)
+                if message == "TestModel decode graph cache is inconsistent"
+        ));
+        assert!(matches!(
+            missing_logits_error("TestModel"),
+            EngineError::Backend(message)
+                if message == "TestModel decode produced no logits"
+        ));
     }
 }
