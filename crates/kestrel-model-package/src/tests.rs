@@ -314,3 +314,36 @@ fn api_table_is_complete_and_open_returns_model_api() {
     protocol = null_mut();
     let _ = protocol;
 }
+
+crate::export_model_package!(TestPackage);
+
+#[test]
+fn export_model_package_macro_exports_v1_entry_points() {
+    let mut info = empty_model_plugin_info();
+    let status = unsafe {
+        kestrel_model_plugin_query_v1(KESTREL_MODEL_ABI_MAJOR, KESTREL_MODEL_ABI_MINOR, &mut info)
+    };
+    assert_eq!(status, KESTREL_OK);
+    assert_eq!(&info.name[..18], b"kestrel-model-test");
+    assert_eq!(
+        unsafe { kestrel_model_plugin_query_v1(2, 0, &mut info) },
+        KESTREL_ERR_UNSUPPORTED
+    );
+    assert_eq!(
+        MODEL_API.struct_size,
+        kestrel_model_abi::KESTREL_MODEL_API_SIZE
+    );
+    let mut plugin: *mut KestrelModelPlugin = null_mut();
+    let mut model_api: *const KestrelModelApi = null_mut();
+    let status = unsafe {
+        kestrel_model_plugin_open_v1(
+            KESTREL_MODEL_ABI_MAJOR,
+            KESTREL_MODEL_ABI_MINOR,
+            &mut plugin,
+            &mut model_api,
+        )
+    };
+    assert_eq!(status, KESTREL_OK);
+    assert_eq!(model_api, &MODEL_API as *const KestrelModelApi);
+    assert_eq!(unsafe { release(plugin) }, KESTREL_OK);
+}

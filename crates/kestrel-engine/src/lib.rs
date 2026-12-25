@@ -7,6 +7,7 @@ use kestrel_kv::PagedKvPool;
 
 pub mod batch;
 pub mod decode_graph;
+pub mod delivery;
 mod engine;
 pub mod offload_env;
 mod package;

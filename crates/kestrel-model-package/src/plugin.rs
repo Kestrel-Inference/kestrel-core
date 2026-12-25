@@ -161,3 +161,48 @@ pub(crate) unsafe extern "C" fn release(plugin: *mut KestrelModelPlugin) -> Kest
     }
     KESTREL_OK
 }
+
+/// Exports the Model Package ABI v1.0 C entry points for a package type.
+///
+/// Call as `kestrel_model_package::export_model_package!(MyPackage);` at the
+/// crate root or ABI module of a model package. The package type must
+/// implement [`Package`], and the consuming crate must depend directly on
+/// `kestrel-model-abi` because the generated signatures name its types.
+///
+/// The expansion defines a private `MODEL_API` table plus the
+/// `kestrel_model_plugin_query_v1` and `kestrel_model_plugin_open_v1` symbols.
+#[macro_export]
+macro_rules! export_model_package {
+    ($package:ty) => {
+        static MODEL_API: ::kestrel_model_abi::KestrelModelApi = $crate::api::<$package>();
+
+        /// # Safety
+        ///
+        /// `out` must be null or point to a writable `KestrelModelPluginInfo`
+        /// whose first field (`struct_size`) is readable and whose size is at
+        /// least `KESTREL_MODEL_PLUGIN_INFO_SIZE` when non-zero.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn kestrel_model_plugin_query_v1(
+            want_major: u32,
+            want_minor: u32,
+            out: *mut ::kestrel_model_abi::KestrelModelPluginInfo,
+        ) -> ::kestrel_model_abi::KestrelStatus {
+            unsafe { $crate::query_v1::<$package>(want_major, want_minor, out) }
+        }
+
+        /// # Safety
+        ///
+        /// `plugin_out` and `api_out` must be valid writable out-pointers. On
+        /// success the caller owns the returned plugin handle and must release
+        /// it through `KestrelModelApi::plugin_release`.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn kestrel_model_plugin_open_v1(
+            abi_major: u32,
+            abi_minor: u32,
+            plugin_out: *mut *mut ::kestrel_model_abi::KestrelModelPlugin,
+            api_out: *mut *const ::kestrel_model_abi::KestrelModelApi,
+        ) -> ::kestrel_model_abi::KestrelStatus {
+            unsafe { $crate::open_v1(&MODEL_API, abi_major, abi_minor, plugin_out, api_out) }
+        }
+    };
+}

@@ -2,7 +2,7 @@
 
 //! ABI media descriptors are borrowed only until validation and the final copy.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 
 use kestrel_engine::RequestMedia;
@@ -260,6 +260,54 @@ pub fn unique_row_offsets(unique_rows: &[usize]) -> Result<Vec<usize>, ModelErro
     Ok(offsets)
 }
 
+/// Unique media payloads built once per deduplicated key, in first-seen order.
+#[derive(Debug)]
+pub struct UniqueMediaRows<T> {
+    pub unique: Vec<T>,
+    pub unique_rows: Vec<usize>,
+    pub media_unique: Vec<usize>,
+}
+
+/// Deduplicates media rows by key while preserving media order.
+///
+/// `key(position, item)` returns the deduplication key and row count for
+/// `item`; `build(position, item)` is only called for the first occurrence of
+/// each key. `unique_rows` keeps the row count of that first occurrence and
+/// `media_unique` maps each media position to its index in `unique`.
+pub fn deduplicate_media_rows<T, K, FKey, FBuild>(
+    media: &[RequestMedia],
+    mut key: FKey,
+    mut build: FBuild,
+) -> Result<UniqueMediaRows<T>, ModelError>
+where
+    K: Eq + std::hash::Hash,
+    FKey: FnMut(usize, &RequestMedia) -> Result<(K, usize), ModelError>,
+    FBuild: FnMut(usize, &RequestMedia) -> Result<T, ModelError>,
+{
+    let mut unique = Vec::new();
+    let mut unique_rows = Vec::new();
+    let mut index_by_key: HashMap<K, usize> = HashMap::new();
+    let mut media_unique = Vec::with_capacity(media.len());
+    for (position, item) in media.iter().enumerate() {
+        let (key, rows) = key(position, item)?;
+        if let Some(&existing) = index_by_key.get(&key) {
+            media_unique.push(existing);
+            continue;
+        }
+        let built = build(position, item)?;
+        let unique_index = unique.len();
+        unique.push(built);
+        unique_rows.push(rows);
+        index_by_key.insert(key, unique_index);
+        media_unique.push(unique_index);
+    }
+    Ok(UniqueMediaRows {
+        unique,
+        unique_rows,
+        media_unique,
+    })
+}
+
 /// Maps prompt positions inside `[chunk_start, chunk_end)` to chunk-local
 /// offsets and positions outside the chunk to `-1`.
 pub fn chunk_local_positions(
@@ -386,9 +434,9 @@ mod tests {
     use kestrel_models::ModelError;
 
     use super::{
-        MediaRowLayout, chunk_local_positions, media_row_layout, unique_row_offsets,
-        validate_no_stray_media_tokens, validate_non_overlapping_spans, validate_single_frame_rgb,
-        validate_unique_media_indices,
+        MediaRowLayout, chunk_local_positions, deduplicate_media_rows, media_row_layout,
+        unique_row_offsets, validate_no_stray_media_tokens, validate_non_overlapping_spans,
+        validate_single_frame_rgb, validate_unique_media_indices,
     };
 
     fn valid_media() -> RequestMedia {
@@ -528,6 +576,120 @@ mod tests {
             ),
             "vision chunk-local position exceeds i32"
         );
+    }
+
+    #[test]
+    fn deduplicate_media_rows_builds_once_per_unique_key() {
+        let media = [
+            RequestMedia {
+                media_index: 0,
+                ..RequestMedia::default()
+            },
+            RequestMedia {
+                media_index: 1,
+                ..RequestMedia::default()
+            },
+            RequestMedia {
+                media_index: 2,
+                ..RequestMedia::default()
+            },
+        ];
+        let mut key_calls = Vec::new();
+        let mut build_calls = Vec::new();
+        let result = deduplicate_media_rows(
+            &media,
+            |position, item| {
+                key_calls.push((position, item.media_index));
+                let key = if item.media_index == 2 {
+                    0
+                } else {
+                    item.media_index
+                };
+                let rows = if item.media_index == 0 { 4 } else { 9 };
+                Ok((key, rows))
+            },
+            |position, item| {
+                build_calls.push((position, item.media_index));
+                Ok(format!("image-{}", item.media_index))
+            },
+        )
+        .expect("deduplicate media");
+        assert_eq!(key_calls, vec![(0, 0), (1, 1), (2, 2)]);
+        assert_eq!(build_calls, vec![(0, 0), (1, 1)]);
+        assert_eq!(result.unique, vec!["image-0", "image-1"]);
+        assert_eq!(result.unique_rows, vec![4, 9]);
+        assert_eq!(result.media_unique, vec![0, 1, 0]);
+    }
+
+    #[test]
+    fn deduplicate_media_rows_propagates_key_and_build_errors() {
+        let media = [
+            RequestMedia {
+                media_index: 0,
+                ..RequestMedia::default()
+            },
+            RequestMedia {
+                media_index: 1,
+                ..RequestMedia::default()
+            },
+        ];
+        let key_error = deduplicate_media_rows::<(), u32, _, _>(
+            &media,
+            |position, item| {
+                if position == 1 {
+                    Err(ModelError::InvalidInput("key failed".to_string()))
+                } else {
+                    Ok((item.media_index, 1))
+                }
+            },
+            |_, _| Ok(()),
+        )
+        .expect_err("key error");
+        assert_eq!(invalid_input_message(key_error), "key failed");
+
+        let duplicate_key_error = deduplicate_media_rows::<(), u32, _, _>(
+            &media,
+            |position, _| {
+                if position == 1 {
+                    Err(ModelError::InvalidInput("duplicate key failed".to_string()))
+                } else {
+                    Ok((0, 1))
+                }
+            },
+            |_, _| Ok(()),
+        )
+        .expect_err("duplicate key error");
+        assert_eq!(
+            invalid_input_message(duplicate_key_error),
+            "duplicate key failed"
+        );
+
+        let build_error = deduplicate_media_rows::<(), u32, _, _>(
+            &media,
+            |_, item| Ok((item.media_index, 1)),
+            |position, _| {
+                if position == 1 {
+                    Err(ModelError::InvalidInput("build failed".to_string()))
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .expect_err("build error");
+        assert_eq!(invalid_input_message(build_error), "build failed");
+    }
+
+    #[test]
+    fn deduplicate_media_rows_returns_empty_for_no_media() {
+        let result = deduplicate_media_rows::<(), u32, _, _>(
+            &[],
+            |_, _| -> Result<(u32, usize), ModelError> { panic!("key must not be called") },
+            |_, _| -> Result<(), ModelError> { panic!("build must not be called") },
+        )
+        .expect("empty media");
+        assert!(result.unique.is_empty());
+        assert!(result.unique_rows.is_empty());
+        assert!(result.media_unique.is_empty());
     }
 
     #[test]
