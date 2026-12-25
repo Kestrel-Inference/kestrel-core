@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use core::ffi::c_void;
-
-use kestrel_backend::BackendError;
 use kestrel_backend_abi::{KESTREL_OK, KestrelContext, KestrelStatus, KestrelStream};
 
 use crate::{
@@ -13,7 +10,7 @@ use crate::{
     empty_mistral5_extension_v1,
 };
 
-use crate::ops::validate_and_copy_table;
+use crate::ops::validate_mistral5_table;
 
 unsafe extern "C" fn stub_wide_read(
     _context: *mut KestrelContext,
@@ -94,90 +91,33 @@ fn full_table() -> KestrelMistral5ExtensionV1 {
 }
 
 #[test]
-fn table_copy_validates_header_version_size_and_entries() {
+fn table_validation_checks_version_and_entries() {
     let table = full_table();
-    let pointer = (&table as *const KestrelMistral5ExtensionV1).cast::<c_void>();
-    let copied = validate_and_copy_table(
-        KESTREL_MISTRAL5_EXT_VERSION,
-        pointer,
-        KESTREL_MISTRAL5_EXT_V1_SIZE,
-    )
-    .expect("valid table");
-    assert_eq!(copied.struct_size, KESTREL_MISTRAL5_EXT_V1_SIZE);
-    assert_eq!(copied.version, KESTREL_MISTRAL5_EXT_VERSION);
-    assert!(copied.wide_read.is_some());
-    assert!(copied.latent_moe.is_some());
-    assert!(copied.latent_moe_route.is_some());
-    assert!(copied.latent_moe_cached.is_some());
-
-    assert!(matches!(
-        validate_and_copy_table(0, pointer, KESTREL_MISTRAL5_EXT_V1_SIZE),
-        Err(BackendError::Abi { .. })
-    ));
-    assert!(matches!(
-        validate_and_copy_table(
-            KESTREL_MISTRAL5_EXT_VERSION,
-            pointer,
-            KESTREL_MISTRAL5_EXT_V1_SIZE - 1
-        ),
-        Err(BackendError::Abi { .. })
-    ));
-    assert!(matches!(
-        validate_and_copy_table(
-            KESTREL_MISTRAL5_EXT_VERSION,
-            std::ptr::null(),
-            KESTREL_MISTRAL5_EXT_V1_SIZE
-        ),
-        Err(BackendError::Abi { .. })
-    ));
-
-    let mut short_header = full_table();
-    short_header.struct_size = KESTREL_MISTRAL5_EXT_V1_SIZE - 1;
-    let short_pointer = (&short_header as *const KestrelMistral5ExtensionV1).cast::<c_void>();
-    assert!(matches!(
-        validate_and_copy_table(
-            KESTREL_MISTRAL5_EXT_VERSION,
-            short_pointer,
-            KESTREL_MISTRAL5_EXT_V1_SIZE
-        ),
-        Err(BackendError::Abi { .. })
-    ));
+    validate_mistral5_table(&table).expect("valid table");
+    assert_eq!(table.struct_size, KESTREL_MISTRAL5_EXT_V1_SIZE);
+    assert_eq!(table.version, KESTREL_MISTRAL5_EXT_VERSION);
+    assert!(table.wide_read.is_some());
+    assert!(table.latent_moe.is_some());
+    assert!(table.latent_moe_route.is_some());
+    assert!(table.latent_moe_cached.is_some());
 
     let mut wrong_table_version = full_table();
     wrong_table_version.version = KESTREL_MISTRAL5_EXT_VERSION + 1;
-    let wrong_pointer =
-        (&wrong_table_version as *const KestrelMistral5ExtensionV1).cast::<c_void>();
-    assert!(matches!(
-        validate_and_copy_table(
-            KESTREL_MISTRAL5_EXT_VERSION,
-            wrong_pointer,
-            KESTREL_MISTRAL5_EXT_V1_SIZE
-        ),
-        Err(BackendError::Abi { .. })
-    ));
+    assert_eq!(
+        validate_mistral5_table(&wrong_table_version),
+        Err(format!(
+            "version {} does not match expected {KESTREL_MISTRAL5_EXT_VERSION}",
+            KESTREL_MISTRAL5_EXT_VERSION + 1
+        ))
+    );
 
     let mut missing = full_table();
     missing.gdp = None;
-    let missing_pointer = (&missing as *const KestrelMistral5ExtensionV1).cast::<c_void>();
-    let error = validate_and_copy_table(
-        KESTREL_MISTRAL5_EXT_VERSION,
-        missing_pointer,
-        KESTREL_MISTRAL5_EXT_V1_SIZE,
-    )
-    .expect_err("missing entry");
-    assert!(matches!(error, BackendError::Abi { .. }));
-    assert!(error.to_string().contains("gdp"));
+    let error = validate_mistral5_table(&missing).expect_err("missing entry");
+    assert_eq!(error, "is missing function pointer `gdp`");
 
     let mut missing_cached = full_table();
     missing_cached.latent_moe_cached = None;
-    let missing_cached_pointer =
-        (&missing_cached as *const KestrelMistral5ExtensionV1).cast::<c_void>();
-    let error = validate_and_copy_table(
-        KESTREL_MISTRAL5_EXT_VERSION,
-        missing_cached_pointer,
-        KESTREL_MISTRAL5_EXT_V1_SIZE,
-    )
-    .expect_err("missing cached entry");
-    assert!(matches!(error, BackendError::Abi { .. }));
-    assert!(error.to_string().contains("latent_moe_cached"));
+    let error = validate_mistral5_table(&missing_cached).expect_err("missing cached entry");
+    assert_eq!(error, "is missing function pointer `latent_moe_cached`");
 }

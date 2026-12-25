@@ -10,12 +10,14 @@ if command -v cygpath >/dev/null; then CLIPPY_CONF_DIR=$(cygpath -w "$CLIPPY_CON
 output=$(mktemp)
 trap 'rm -f "$output"' EXIT
 lints=(too_many_arguments cognitive_complexity too_many_lines float_cmp cast_possible_truncation clone_on_ref_ptr redundant_clone)
+cargo_extra=()
+if [[ -n "${KESTREL_LOCAL_PATCH:-}" ]]; then cargo_extra=(--config "$KESTREL_LOCAL_PATCH"); fi
 flags=()
 for lint in "${lints[@]}"; do flags+=(--force-warn "clippy::$lint"); done
 if [[ "${2:-}" == --details ]]; then
-  exec cargo clippy --manifest-path "$manifest" --workspace --quiet --message-format=short -- "${flags[@]}"
+  exec cargo clippy ${cargo_extra[@]+"${cargo_extra[@]}"} --manifest-path "$manifest" --workspace --quiet --message-format=short -- "${flags[@]}"
 fi
-if ! cargo clippy --manifest-path "$manifest" --workspace --quiet --message-format=json -- "${flags[@]}" >"$output"; then
+if ! cargo clippy ${cargo_extra[@]+"${cargo_extra[@]}"} --manifest-path "$manifest" --workspace --quiet --message-format=json -- "${flags[@]}" >"$output"; then
   rg '"level":"error"' "$output" >&2
   exit 1
 fi

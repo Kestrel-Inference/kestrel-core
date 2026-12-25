@@ -6,6 +6,7 @@
     reason = "Reference counted device handles have thread affinity"
 )]
 
+pub mod bytes;
 mod config;
 pub mod device;
 pub mod error;

@@ -1,0 +1,14 @@
+[package]
+name = "kestrel-model-package"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kestrel-engine.workspace = true
+kestrel-model-abi.workspace = true
+kestrel-model-protocol.workspace = true
+serde_json.workspace = true

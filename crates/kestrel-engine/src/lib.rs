@@ -6,10 +6,14 @@ use std::path::Path;
 use kestrel_kv::PagedKvPool;
 
 pub mod batch;
+pub mod decode_graph;
 mod engine;
+pub mod offload_env;
 mod package;
+pub mod prefix_cache;
 pub mod sampling;
 pub mod spec_sampling;
+pub mod taps;
 pub mod thinking;
 mod tier_budget;
 mod transfer;

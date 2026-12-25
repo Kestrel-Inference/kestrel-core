@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use core::ffi::c_void;
-
 use kestrel_backend::{
     BackendError, Context, ExtensionTable, Plugin, Stream, TensorView, check_backend_status,
 };
@@ -72,8 +70,13 @@ impl GlimmerOps {
     }
 
     fn from_table(table: &ExtensionTable) -> Result<Self, BackendError> {
-        let copied =
-            validate_and_copy_table(table.version(), table.raw_vtable_ptr(), table.vtable_size())?;
+        let copied = kestrel_backend::copy_extension_table::<KestrelGlimmerExtensionV1>(
+            "glimmer.ops",
+            KESTREL_GLIMMER_EXT_VERSION,
+            KESTREL_GLIMMER_EXT_V1_SIZE,
+            table,
+            validate_glimmer_table,
+        )?;
         Ok(Self { table: copied })
     }
 
@@ -209,46 +212,12 @@ fn require_fn<T: Copy>(function: Option<T>, field: &'static str) -> Result<T, Ba
     })
 }
 
-pub(super) fn validate_and_copy_table(
-    version: u32,
-    vtable_ptr: *const c_void,
-    vtable_size: u32,
-) -> Result<KestrelGlimmerExtensionV1, BackendError> {
-    if version != KESTREL_GLIMMER_EXT_VERSION {
-        return Err(BackendError::abi(format!(
-            "glimmer.ops extension version {version} does not match expected {KESTREL_GLIMMER_EXT_VERSION}"
-        )));
-    }
-    if vtable_size < KESTREL_GLIMMER_EXT_V1_SIZE {
-        return Err(BackendError::abi(format!(
-            "glimmer.ops extension vtable_size {vtable_size} is smaller than {KESTREL_GLIMMER_EXT_V1_SIZE}"
-        )));
-    }
-    if vtable_ptr.is_null() {
-        return Err(BackendError::abi(
-            "glimmer.ops extension returned a null vtable pointer",
-        ));
-    }
-    // SAFETY: vtable_size >= KESTREL_GLIMMER_EXT_V1_SIZE (32) guarantees the
-    // first struct_size field is readable; read_unaligned tolerates unaligned tables.
-    let header_size = unsafe { vtable_ptr.cast::<u32>().read_unaligned() };
-    if header_size < KESTREL_GLIMMER_EXT_V1_SIZE {
-        return Err(BackendError::abi(format!(
-            "glimmer.ops extension table struct_size {header_size} is smaller than {KESTREL_GLIMMER_EXT_V1_SIZE}"
-        )));
-    }
-    // SAFETY: the table is at least KESTREL_GLIMMER_EXT_V1_SIZE bytes as validated
-    // above; read_unaligned reads a fully initialized v1 table.
-    let copied = unsafe {
-        vtable_ptr
-            .cast::<KestrelGlimmerExtensionV1>()
-            .read_unaligned()
-    };
+pub(super) fn validate_glimmer_table(copied: &KestrelGlimmerExtensionV1) -> Result<(), String> {
     if copied.version != KESTREL_GLIMMER_EXT_VERSION {
-        return Err(BackendError::abi(format!(
-            "glimmer.ops extension table version {} does not match expected {KESTREL_GLIMMER_EXT_VERSION}",
+        return Err(format!(
+            "version {} does not match expected {KESTREL_GLIMMER_EXT_VERSION}",
             copied.version
-        )));
+        ));
     }
     for (present, field) in [
         (copied.logit_softcap.is_some(), "logit_softcap"),
@@ -259,10 +228,8 @@ pub(super) fn validate_and_copy_table(
         ),
     ] {
         if !present {
-            return Err(BackendError::abi(format!(
-                "glimmer.ops extension table is missing function pointer `{field}`"
-            )));
+            return Err(format!("is missing function pointer `{field}`"));
         }
     }
-    Ok(copied)
+    Ok(())
 }

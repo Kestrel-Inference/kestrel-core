@@ -46,6 +46,17 @@ Its verification pass publishes one complete vocabulary row for prefix reuse.
 Speculative decoding rolls back rejected positions before emitting accepted
 output. The backend owns device allocations, transfers and kernels.
 
+### Shared model package glue
+
+`kestrel-model-package` owns the repeated Model Package ABI v1.0 boundary code:
+buffer/retry protocol, panic containment, media validation, engine and
+protocol callbacks, and JSON option value parsers. Model packages implement the
+`Package` trait (identity, `load_engine`, `create_protocol`) plus a small
+`PackageEngine` implementation for batch generation and stats. Shared engine
+runtime pieces live in `kestrel-engine`: `decode_graph` owns the decode-graph
+warm-up/capture/replay policy and `prefix_cache` owns the byte-bounded prefix
+snapshot LRU and its environment resolution.
+
 ### Execution and validation boundaries
 
 The dense engine calls `DenseModel::load_partition` with a `WeightSource` and

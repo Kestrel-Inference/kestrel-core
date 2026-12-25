@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use core::ffi::c_void;
-
 use kestrel_backend::{
     BackendError, Context, ExtensionTable, Plugin, Stream, TensorView, check_backend_status,
 };
@@ -132,10 +130,12 @@ impl VisionOps {
     }
 
     fn from_table(table: &ExtensionTable) -> Result<Self, BackendError> {
-        let copied = validate_and_copy_vision_table(
-            table.version(),
-            table.raw_vtable_ptr(),
-            table.vtable_size(),
+        let copied = kestrel_backend::copy_extension_table::<KestrelVisionApi>(
+            "kestrel.vision.ops",
+            KESTREL_VISION_EXT_VERSION,
+            KESTREL_VISION_EXT_V1_SIZE,
+            table,
+            validate_vision_table,
         )?;
         Ok(Self { table: copied })
     }
@@ -363,50 +363,20 @@ fn require_vision_fn<T: Copy>(function: Option<T>, field: &'static str) -> Resul
     })
 }
 
-fn validate_and_copy_vision_table(
-    version: u32,
-    vtable_ptr: *const c_void,
-    vtable_size: u32,
-) -> Result<KestrelVisionApi, BackendError> {
-    if version != KESTREL_VISION_EXT_VERSION {
-        return Err(BackendError::abi(format!(
-            "kestrel.vision.ops extension version {version} does not match expected {KESTREL_VISION_EXT_VERSION}"
-        )));
-    }
-    if vtable_size < KESTREL_VISION_EXT_V1_SIZE {
-        return Err(BackendError::abi(format!(
-            "kestrel.vision.ops extension vtable_size {vtable_size} is smaller than {KESTREL_VISION_EXT_V1_SIZE}"
-        )));
-    }
-    if vtable_ptr.is_null() {
-        return Err(BackendError::abi(
-            "kestrel.vision.ops extension returned a null vtable pointer",
-        ));
-    }
-    // SAFETY: vtable_size >= KESTREL_VISION_EXT_V1_SIZE (80) guarantees the
-    // header is readable; read_unaligned tolerates unaligned tables.
-    let header_size = unsafe { vtable_ptr.cast::<u32>().read_unaligned() };
-    if header_size < KESTREL_VISION_EXT_V1_SIZE {
-        return Err(BackendError::abi(format!(
-            "kestrel.vision.ops extension table struct_size {header_size} is smaller than {KESTREL_VISION_EXT_V1_SIZE}"
-        )));
-    }
-    // SAFETY: the table is at least KESTREL_VISION_EXT_V1_SIZE bytes as
-    // validated above; read_unaligned reads a fully initialized v1 table.
-    let copied = unsafe { vtable_ptr.cast::<KestrelVisionApi>().read_unaligned() };
+fn validate_vision_table(copied: &KestrelVisionApi) -> Result<(), String> {
     if copied.version != KESTREL_VISION_EXT_VERSION {
-        return Err(BackendError::abi(format!(
-            "kestrel.vision.ops extension table version {} does not match expected {KESTREL_VISION_EXT_VERSION}",
+        return Err(format!(
+            "version {} does not match expected {KESTREL_VISION_EXT_VERSION}",
             copied.version
-        )));
+        ));
     }
     if copied.abi_major != KESTREL_VISION_EXT_ABI_MAJOR
         || copied.abi_minor != KESTREL_VISION_EXT_ABI_MINOR
     {
-        return Err(BackendError::abi(format!(
-            "kestrel.vision.ops extension table ABI {}.{} does not match expected {KESTREL_VISION_EXT_ABI_MAJOR}.{KESTREL_VISION_EXT_ABI_MINOR}",
+        return Err(format!(
+            "ABI {}.{} does not match expected {KESTREL_VISION_EXT_ABI_MAJOR}.{KESTREL_VISION_EXT_ABI_MINOR}",
             copied.abi_major, copied.abi_minor
-        )));
+        ));
     }
     for (present, field) in [
         (copied.normalize_patchify.is_some(), "normalize_patchify"),
@@ -419,12 +389,10 @@ fn validate_and_copy_vision_table(
         (copied.scatter_embed.is_some(), "scatter_embed"),
     ] {
         if !present {
-            return Err(BackendError::abi(format!(
-                "kestrel.vision.ops extension table is missing function pointer `{field}`"
-            )));
+            return Err(format!("is missing function pointer `{field}`"));
         }
     }
-    Ok(copied)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -471,72 +439,31 @@ mod tests {
         reason = "Preserve the typed tensor tuple at this boundary"
     )]
     #[test]
-    fn vision_table_copy_validates_header_version_abi_size_and_entries() {
+    fn vision_table_validation_checks_version_abi_and_entries() {
         let table = full_table();
-        let pointer = (&table as *const KestrelVisionApi).cast::<c_void>();
-        let copied = validate_and_copy_vision_table(
-            KESTREL_VISION_EXT_VERSION,
-            pointer,
-            KESTREL_VISION_EXT_V1_SIZE,
-        )
-        .expect("valid table");
-        assert_eq!(copied.struct_size, KESTREL_VISION_EXT_V1_SIZE);
-        assert_eq!(copied.version, KESTREL_VISION_EXT_VERSION);
-        assert_eq!(copied.abi_major, KESTREL_VISION_EXT_ABI_MAJOR);
-        assert_eq!(copied.abi_minor, KESTREL_VISION_EXT_ABI_MINOR);
-        assert!(copied.normalize_patchify.is_some());
-        assert!(copied.layernorm.is_some());
-        assert!(copied.gelu.is_some());
-        assert!(copied.rope_2d.is_some());
-        assert!(copied.varlen_sdpa.is_some());
-        assert!(copied.spatial_merge.is_some());
-        assert!(copied.row_gather.is_some());
-        assert!(copied.scatter_embed.is_some());
-
-        assert!(matches!(
-            validate_and_copy_vision_table(0, pointer, KESTREL_VISION_EXT_V1_SIZE),
-            Err(BackendError::Abi { .. })
-        ));
-        assert!(matches!(
-            validate_and_copy_vision_table(
-                KESTREL_VISION_EXT_VERSION,
-                pointer,
-                KESTREL_VISION_EXT_V1_SIZE - 1
-            ),
-            Err(BackendError::Abi { .. })
-        ));
-        assert!(matches!(
-            validate_and_copy_vision_table(
-                KESTREL_VISION_EXT_VERSION,
-                std::ptr::null(),
-                KESTREL_VISION_EXT_V1_SIZE
-            ),
-            Err(BackendError::Abi { .. })
-        ));
-
-        let mut short_header = full_table();
-        short_header.struct_size = KESTREL_VISION_EXT_V1_SIZE - 1;
-        let short_pointer = (&short_header as *const KestrelVisionApi).cast::<c_void>();
-        assert!(matches!(
-            validate_and_copy_vision_table(
-                KESTREL_VISION_EXT_VERSION,
-                short_pointer,
-                KESTREL_VISION_EXT_V1_SIZE
-            ),
-            Err(BackendError::Abi { .. })
-        ));
+        validate_vision_table(&table).expect("valid table");
+        assert_eq!(table.struct_size, KESTREL_VISION_EXT_V1_SIZE);
+        assert_eq!(table.version, KESTREL_VISION_EXT_VERSION);
+        assert_eq!(table.abi_major, KESTREL_VISION_EXT_ABI_MAJOR);
+        assert_eq!(table.abi_minor, KESTREL_VISION_EXT_ABI_MINOR);
+        assert!(table.normalize_patchify.is_some());
+        assert!(table.layernorm.is_some());
+        assert!(table.gelu.is_some());
+        assert!(table.rope_2d.is_some());
+        assert!(table.varlen_sdpa.is_some());
+        assert!(table.spatial_merge.is_some());
+        assert!(table.row_gather.is_some());
+        assert!(table.scatter_embed.is_some());
 
         let mut wrong_table_version = full_table();
         wrong_table_version.version = KESTREL_VISION_EXT_VERSION + 1;
-        let wrong_pointer = (&wrong_table_version as *const KestrelVisionApi).cast::<c_void>();
-        assert!(matches!(
-            validate_and_copy_vision_table(
-                KESTREL_VISION_EXT_VERSION,
-                wrong_pointer,
-                KESTREL_VISION_EXT_V1_SIZE
-            ),
-            Err(BackendError::Abi { .. })
-        ));
+        assert_eq!(
+            validate_vision_table(&wrong_table_version),
+            Err(format!(
+                "version {} does not match expected {KESTREL_VISION_EXT_VERSION}",
+                KESTREL_VISION_EXT_VERSION + 1
+            ))
+        );
 
         let mutations: [(fn(&mut KestrelVisionApi), &str); 10] = [
             (|t: &mut KestrelVisionApi| t.abi_major = 2, "ABI"),
@@ -565,16 +492,9 @@ mod tests {
         for (mutated, field) in mutations {
             let mut table = full_table();
             mutated(&mut table);
-            let pointer = (&table as *const KestrelVisionApi).cast::<c_void>();
-            let error = validate_and_copy_vision_table(
-                KESTREL_VISION_EXT_VERSION,
-                pointer,
-                KESTREL_VISION_EXT_V1_SIZE,
-            )
-            .expect_err("invalid table");
-            assert!(matches!(error, BackendError::Abi { .. }));
+            let error = validate_vision_table(&table).expect_err("invalid table");
             assert!(
-                error.to_string().contains(field),
+                error.contains(field),
                 "expected `{field}` in error, got {error}"
             );
         }

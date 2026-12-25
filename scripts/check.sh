@@ -7,6 +7,9 @@ case "${1:-}" in
   "") all=false ;;
   *) echo 'usage: bash scripts/check.sh [--guardrails|--all]' >&2; exit 2 ;;
 esac
+source scripts/local_patch.sh
+patch_root="$(mktemp -d "${TMPDIR:-/tmp}/kestrel-check-patch.XXXXXXXX")"
+trap 'rm -rf "$patch_root"' EXIT
 bash scripts/guardrails.sh
 bash scripts/check_abi.sh
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/crates/target}"
@@ -48,6 +51,11 @@ for repo in "${repos[@]}"; do
   [[ -f "$manifest" ]] || { echo "SKIP absent $repo"; continue; }
   echo "verifying $repo"
   args=(--manifest-path "$manifest" --workspace)
+  if [[ "$repo" != . ]]; then
+    patch_file="$patch_root/$(printf '%s' "$repo" | tr '/.' '__').toml"
+    local_patch_for "$manifest" "$patch_file"
+    args+=(--config "$patch_file")
+  fi
   bash scripts/lint.sh "$repo"
   cargo test "${args[@]}"
   if $all && [[ "$repo" == . ]]; then

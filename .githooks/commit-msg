@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+msg_file="${1:-}"
+[[ -n "$msg_file" && -f "$msg_file" ]] || exit 0
+git_dir="$(git rev-parse --git-dir)"
+for marker in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD; do
+  [[ -e "$git_dir/$marker" ]] && exit 0
+done
+if ! grep -qiE '^Signed-off-by: .+ <[^>]+@[^>]+>[[:space:]]*$' "$msg_file"; then
+  echo 'commit-msg: missing Signed-off-by trailer' >&2
+  exit 1
+fi
+if ! grep -qiE '^Co-[Aa]uthored-[Bb]y: .+[[:space:]]*$' "$msg_file"; then
+  echo 'commit-msg: missing AI Co-authored-by trailer' >&2
+  exit 1
+fi

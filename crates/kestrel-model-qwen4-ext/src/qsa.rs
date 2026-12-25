@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use core::ffi::c_void;
-
 use kestrel_backend::{
     BackendError, Context, ExtensionTable, Plugin, Stream, TensorView, check_backend_status,
 };
@@ -75,10 +73,12 @@ impl Qwen4QsaOps {
     }
 
     fn from_table(table: &ExtensionTable) -> Result<Self, BackendError> {
-        let copied = validate_and_copy_qsa_table(
-            table.version(),
-            table.raw_vtable_ptr(),
-            table.vtable_size(),
+        let copied = kestrel_backend::copy_extension_table::<KestrelQwen4QsaExtensionV1>(
+            "qwen4.qsa.ops",
+            KESTREL_QWEN4_QSA_EXT_VERSION,
+            KESTREL_QWEN4_QSA_EXT_V1_SIZE,
+            table,
+            validate_qsa_table,
         )?;
         Ok(Self { table: copied })
     }
@@ -318,58 +318,22 @@ fn require_qsa_fn<T: Copy>(function: Option<T>, field: &'static str) -> Result<T
     })
 }
 
-fn validate_and_copy_qsa_table(
-    version: u32,
-    vtable_ptr: *const c_void,
-    vtable_size: u32,
-) -> Result<KestrelQwen4QsaExtensionV1, BackendError> {
-    if version != KESTREL_QWEN4_QSA_EXT_VERSION {
-        return Err(BackendError::abi(format!(
-            "qwen4.qsa.ops extension version {version} does not match expected {KESTREL_QWEN4_QSA_EXT_VERSION}"
-        )));
-    }
-    if vtable_size < KESTREL_QWEN4_QSA_EXT_V1_SIZE {
-        return Err(BackendError::abi(format!(
-            "qwen4.qsa.ops extension vtable_size {vtable_size} is smaller than {KESTREL_QWEN4_QSA_EXT_V1_SIZE}"
-        )));
-    }
-    if vtable_ptr.is_null() {
-        return Err(BackendError::abi(
-            "qwen4.qsa.ops extension returned a null vtable pointer",
-        ));
-    }
-    // SAFETY: vtable_size >= KESTREL_QWEN4_QSA_EXT_V1_SIZE (24) guarantees the first
-    // struct_size field is readable; read_unaligned tolerates unaligned tables.
-    let header_size = unsafe { vtable_ptr.cast::<u32>().read_unaligned() };
-    if header_size < KESTREL_QWEN4_QSA_EXT_V1_SIZE {
-        return Err(BackendError::abi(format!(
-            "qwen4.qsa.ops extension table struct_size {header_size} is smaller than {KESTREL_QWEN4_QSA_EXT_V1_SIZE}"
-        )));
-    }
-    // SAFETY: the table is at least KESTREL_QWEN4_QSA_EXT_V1_SIZE bytes as validated
-    // above; read_unaligned reads a fully initialized v1 prefix.
-    let copied = unsafe {
-        vtable_ptr
-            .cast::<KestrelQwen4QsaExtensionV1>()
-            .read_unaligned()
-    };
+fn validate_qsa_table(copied: &KestrelQwen4QsaExtensionV1) -> Result<(), String> {
     if copied.version != KESTREL_QWEN4_QSA_EXT_VERSION {
-        return Err(BackendError::abi(format!(
-            "qwen4.qsa.ops extension table version {} does not match expected {KESTREL_QWEN4_QSA_EXT_VERSION}",
+        return Err(format!(
+            "version {} does not match expected {KESTREL_QWEN4_QSA_EXT_VERSION}",
             copied.version
-        )));
+        ));
     }
     for (present, field) in [
         (copied.qsa_indexer.is_some(), "qsa_indexer"),
         (copied.qsa_attention.is_some(), "qsa_attention"),
     ] {
         if !present {
-            return Err(BackendError::abi(format!(
-                "qwen4.qsa.ops extension table is missing function pointer `{field}`"
-            )));
+            return Err(format!("is missing function pointer `{field}`"));
         }
     }
-    Ok(copied)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -394,65 +358,19 @@ mod tests {
     }
 
     #[test]
-    fn qsa_table_copy_validates_header_version_size_and_entries() {
+    fn qsa_table_validation_checks_version_and_entries() {
         let mut table = crate::empty_qwen4_qsa_extension_v1();
         table.qsa_indexer = Some(stub_indexer);
         table.qsa_attention = Some(stub_attention);
-        let pointer = (&table as *const KestrelQwen4QsaExtensionV1).cast::<c_void>();
-        let copied = validate_and_copy_qsa_table(
-            KESTREL_QWEN4_QSA_EXT_VERSION,
-            pointer,
-            KESTREL_QWEN4_QSA_EXT_V1_SIZE,
-        )
-        .expect("valid table");
-        assert_eq!(copied.struct_size, KESTREL_QWEN4_QSA_EXT_V1_SIZE);
-        assert_eq!(copied.version, KESTREL_QWEN4_QSA_EXT_VERSION);
-        assert!(copied.qsa_indexer.is_some());
-        assert!(copied.qsa_attention.is_some());
-
-        assert!(matches!(
-            validate_and_copy_qsa_table(0, pointer, KESTREL_QWEN4_QSA_EXT_V1_SIZE),
-            Err(BackendError::Abi { .. })
-        ));
-        assert!(matches!(
-            validate_and_copy_qsa_table(
-                KESTREL_QWEN4_QSA_EXT_VERSION,
-                pointer,
-                KESTREL_QWEN4_QSA_EXT_V1_SIZE - 1
-            ),
-            Err(BackendError::Abi { .. })
-        ));
-        assert!(matches!(
-            validate_and_copy_qsa_table(
-                KESTREL_QWEN4_QSA_EXT_VERSION,
-                std::ptr::null(),
-                KESTREL_QWEN4_QSA_EXT_V1_SIZE
-            ),
-            Err(BackendError::Abi { .. })
-        ));
-
-        let mut short_header = crate::empty_qwen4_qsa_extension_v1();
-        short_header.struct_size = KESTREL_QWEN4_QSA_EXT_V1_SIZE - 1;
-        let short_pointer = (&short_header as *const KestrelQwen4QsaExtensionV1).cast::<c_void>();
-        assert!(matches!(
-            validate_and_copy_qsa_table(
-                KESTREL_QWEN4_QSA_EXT_VERSION,
-                short_pointer,
-                KESTREL_QWEN4_QSA_EXT_V1_SIZE
-            ),
-            Err(BackendError::Abi { .. })
-        ));
+        validate_qsa_table(&table).expect("valid table");
+        assert_eq!(table.struct_size, KESTREL_QWEN4_QSA_EXT_V1_SIZE);
+        assert_eq!(table.version, KESTREL_QWEN4_QSA_EXT_VERSION);
+        assert!(table.qsa_indexer.is_some());
+        assert!(table.qsa_attention.is_some());
 
         let mut missing = crate::empty_qwen4_qsa_extension_v1();
         missing.qsa_attention = Some(stub_attention);
-        let missing_pointer = (&missing as *const KestrelQwen4QsaExtensionV1).cast::<c_void>();
-        let error = validate_and_copy_qsa_table(
-            KESTREL_QWEN4_QSA_EXT_VERSION,
-            missing_pointer,
-            KESTREL_QWEN4_QSA_EXT_V1_SIZE,
-        )
-        .expect_err("missing qsa_indexer");
-        assert!(matches!(error, BackendError::Abi { .. }));
-        assert!(error.to_string().contains("qsa_indexer"));
+        let error = validate_qsa_table(&missing).expect_err("missing qsa_indexer");
+        assert_eq!(error, "is missing function pointer `qsa_indexer`");
     }
 }

@@ -2,6 +2,5 @@ kestrel-core 10 0 0 0 18 0 0
 kestrel-backend-cpu 0 0 0 0 2 0 0
 kestrel-model-glimmer 0 0 0 0 7 0 0
 kestrel-model-mistral5 0 0 0 0 2 0 0
-kestrel-model-qwen35 0 0 0 0 4 0 0
 kestrel-model-qwen38 0 0 0 0 0 0 0
 kestrel-model-qwen4 0 0 0 0 0 0 0

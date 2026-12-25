@@ -6,7 +6,7 @@ use kestrel_backend::{BackendError, Buffer, Context, SampleArgs, Stream, TensorV
 use kestrel_backend_abi::KESTREL_DTYPE_UINT32;
 
 use crate::batch::ActiveSequence;
-use crate::types::EngineError;
+use crate::types::{EngineError, SamplingParams};
 
 struct SampleOutput<'a> {
     tokens_buffer: &'a mut Option<Buffer>,
@@ -27,6 +27,24 @@ struct RowParameters<'a> {
     top_k: &'a [u32],
     seeds: &'a [u64],
     min_p: &'a [f32],
+}
+
+/// Validates the sampling parameters accepted by the sequential token stream:
+/// a finite non-negative temperature and a finite top_p in `(0, 1]`.
+pub fn validate_sampling(sampling: &SamplingParams) -> Result<(), EngineError> {
+    if !sampling.temperature.is_finite() || sampling.temperature < 0.0 {
+        return Err(EngineError::InvalidArgument(format!(
+            "temperature {} must be finite and non-negative",
+            sampling.temperature
+        )));
+    }
+    if !sampling.top_p.is_finite() || sampling.top_p <= 0.0 || sampling.top_p > 1.0 {
+        return Err(EngineError::InvalidArgument(format!(
+            "top_p {} must be within (0, 1]",
+            sampling.top_p
+        )));
+    }
+    Ok(())
 }
 
 const STACK_TOKEN_BYTES: usize = size_of::<[u32; 8]>();

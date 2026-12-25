@@ -2,8 +2,6 @@
 
 //! Additive "qwen4.state.ops" extension wrapper for out-of-place GDN verify.
 
-use core::ffi::c_void;
-
 use kestrel_backend::{
     BackendError, Context, ExtensionTable, Plugin, Stream, TensorView, check_backend_status,
 };
@@ -61,10 +59,12 @@ impl Qwen4StateOps {
     }
 
     fn from_table(table: &ExtensionTable) -> Result<Self, BackendError> {
-        let copied = validate_and_copy_state_table(
-            table.version(),
-            table.raw_vtable_ptr(),
-            table.vtable_size(),
+        let copied = kestrel_backend::copy_extension_table::<KestrelQwen4StateOpsExtensionV1>(
+            "qwen4.state.ops",
+            KESTREL_QWEN4_STATE_EXT_VERSION,
+            KESTREL_QWEN4_STATE_EXT_V1_SIZE,
+            table,
+            validate_state_table,
         )?;
         Ok(Self { table: copied })
     }
@@ -193,53 +193,17 @@ fn require_state_fn<T: Copy>(function: Option<T>, field: &'static str) -> Result
     })
 }
 
-fn validate_and_copy_state_table(
-    version: u32,
-    vtable_ptr: *const c_void,
-    vtable_size: u32,
-) -> Result<KestrelQwen4StateOpsExtensionV1, BackendError> {
-    if version != KESTREL_QWEN4_STATE_EXT_VERSION {
-        return Err(BackendError::abi(format!(
-            "qwen4.state.ops extension version {version} does not match expected {KESTREL_QWEN4_STATE_EXT_VERSION}"
-        )));
-    }
-    if vtable_size < KESTREL_QWEN4_STATE_EXT_V1_SIZE {
-        return Err(BackendError::abi(format!(
-            "qwen4.state.ops extension vtable_size {vtable_size} is smaller than {KESTREL_QWEN4_STATE_EXT_V1_SIZE}"
-        )));
-    }
-    if vtable_ptr.is_null() {
-        return Err(BackendError::abi(
-            "qwen4.state.ops extension returned a null vtable pointer",
-        ));
-    }
-    // SAFETY: vtable_size >= KESTREL_QWEN4_STATE_EXT_V1_SIZE (16) guarantees the
-    // first struct_size field is readable; read_unaligned tolerates unaligned tables.
-    let header_size = unsafe { vtable_ptr.cast::<u32>().read_unaligned() };
-    if header_size < KESTREL_QWEN4_STATE_EXT_V1_SIZE {
-        return Err(BackendError::abi(format!(
-            "qwen4.state.ops extension table struct_size {header_size} is smaller than {KESTREL_QWEN4_STATE_EXT_V1_SIZE}"
-        )));
-    }
-    // SAFETY: the table is at least KESTREL_QWEN4_STATE_EXT_V1_SIZE bytes as validated
-    // above; read_unaligned reads a fully initialized v1 prefix.
-    let copied = unsafe {
-        vtable_ptr
-            .cast::<KestrelQwen4StateOpsExtensionV1>()
-            .read_unaligned()
-    };
+fn validate_state_table(copied: &KestrelQwen4StateOpsExtensionV1) -> Result<(), String> {
     if copied.version != KESTREL_QWEN4_STATE_EXT_VERSION {
-        return Err(BackendError::abi(format!(
-            "qwen4.state.ops extension table version {} does not match expected {KESTREL_QWEN4_STATE_EXT_VERSION}",
+        return Err(format!(
+            "version {} does not match expected {KESTREL_QWEN4_STATE_EXT_VERSION}",
             copied.version
-        )));
+        ));
     }
     if copied.gdn_core_state_out.is_none() {
-        return Err(BackendError::abi(
-            "qwen4.state.ops extension table is missing function pointer `gdn_core_state_out`",
-        ));
+        return Err("is missing function pointer `gdn_core_state_out`".to_string());
     }
-    Ok(copied)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -262,29 +226,16 @@ mod tests {
     }
 
     #[test]
-    fn state_table_copy_validates_header_version_size_and_entries() {
+    fn state_table_validation_checks_version_and_entries() {
         let mut table = crate::empty_qwen4_state_extension_v1();
         table.gdn_core_state_out = Some(stub_state_out);
-        let pointer = (&table as *const KestrelQwen4StateOpsExtensionV1).cast::<c_void>();
-        let copied = validate_and_copy_state_table(
-            KESTREL_QWEN4_STATE_EXT_VERSION,
-            pointer,
-            KESTREL_QWEN4_STATE_EXT_V1_SIZE,
-        )
-        .expect("valid table");
-        assert_eq!(copied.struct_size, KESTREL_QWEN4_STATE_EXT_V1_SIZE);
-        assert_eq!(copied.version, KESTREL_QWEN4_STATE_EXT_VERSION);
-        assert!(copied.gdn_core_state_out.is_some());
+        validate_state_table(&table).expect("valid table");
+        assert_eq!(table.struct_size, KESTREL_QWEN4_STATE_EXT_V1_SIZE);
+        assert_eq!(table.version, KESTREL_QWEN4_STATE_EXT_VERSION);
+        assert!(table.gdn_core_state_out.is_some());
         let mut missing = table;
         missing.gdn_core_state_out = None;
-        let missing_pointer = (&missing as *const KestrelQwen4StateOpsExtensionV1).cast::<c_void>();
-        assert!(
-            validate_and_copy_state_table(
-                KESTREL_QWEN4_STATE_EXT_VERSION,
-                missing_pointer,
-                KESTREL_QWEN4_STATE_EXT_V1_SIZE
-            )
-            .is_err()
-        );
+        let error = validate_state_table(&missing).expect_err("missing entry");
+        assert_eq!(error, "is missing function pointer `gdn_core_state_out`");
     }
 }

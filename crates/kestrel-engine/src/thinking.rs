@@ -7,7 +7,9 @@
 //! forced to the model's closing thinking token. Once the closing token is
 //! emitted the budget is inactive.
 
-use crate::types::ThinkingBudget;
+use std::ops::ControlFlow;
+
+use crate::types::{FinishReason, GenerateRequest, ThinkingBudget};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ThinkingState {
@@ -61,9 +63,50 @@ impl ThinkingState {
     }
 }
 
+/// Sequential single-request token accumulation shared by one-by-one model
+/// loops: constrains the thinking budget, notifies the streaming callback,
+/// records the token, and reports stop-token / length termination.
+pub struct TokenStream<'a, F> {
+    pub request: &'a GenerateRequest,
+    pub thinking: ThinkingState,
+    pub tokens: Vec<u32>,
+    request_index: usize,
+    on_token: &'a mut F,
+}
+
+impl<'a, F: FnMut(usize, u32)> TokenStream<'a, F> {
+    pub fn new(request_index: usize, request: &'a GenerateRequest, on_token: &'a mut F) -> Self {
+        Self {
+            request,
+            thinking: ThinkingState::new(request.thinking_budget),
+            tokens: Vec::new(),
+            request_index,
+            on_token,
+        }
+    }
+
+    pub fn accept(&mut self, sampled: u32) -> ControlFlow<FinishReason, u32> {
+        let request = self.request;
+        let token = self
+            .thinking
+            .constrain_next(request.thinking_budget, sampled);
+        self.thinking.observe(request.thinking_budget, token);
+        (self.on_token)(self.request_index, token);
+        self.tokens.push(token);
+        if request.stop_tokens.contains(&token) {
+            ControlFlow::Break(FinishReason::StopToken)
+        } else if self.tokens.len() >= request.max_new_tokens {
+            ControlFlow::Break(FinishReason::Length)
+        } else {
+            ControlFlow::Continue(token)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::ThinkingState;
+
     use crate::types::ThinkingBudget;
 
     const BUDGET: ThinkingBudget = ThinkingBudget {

@@ -4,6 +4,7 @@ members = [
     "kestrel-backend-abi",
     "kestrel-model-abi",
     "kestrel-model-protocol",
+    "kestrel-model-package",
     "kestrel-backend",
     "kestrel-backend-conformance",
     "kestrel-plan",
@@ -41,6 +42,7 @@ dbg_macro = "deny"
 kestrel-backend-abi = { path = "kestrel-backend-abi" }
 kestrel-model-abi = { path = "kestrel-model-abi" }
 kestrel-model-protocol = { path = "kestrel-model-protocol" }
+kestrel-model-package = { path = "kestrel-model-package" }
 kestrel-backend = { path = "kestrel-backend" }
 kestrel-backend-conformance = { path = "kestrel-backend-conformance" }
 kestrel-plan = { path = "kestrel-plan" }

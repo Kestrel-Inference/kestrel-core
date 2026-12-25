@@ -14,5 +14,5 @@ for repo in "${repos[@]}"; do
     continue
   fi
   git -C "$repo" config --local core.hooksPath "$path"
-  echo "enabled $repo/pre-commit"
+  echo "enabled $repo hooks (pre-commit, commit-msg)"
 done

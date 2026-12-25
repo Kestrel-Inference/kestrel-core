@@ -11,6 +11,7 @@
 )]
 
 mod error;
+mod extension;
 mod ffi;
 mod graph;
 mod handles;
@@ -25,6 +26,7 @@ mod view;
 mod tests;
 
 pub use error::{BackendError, check_backend_status};
+pub use extension::copy_extension_table;
 pub use graph::Graph;
 pub use handles::{Buffer, Context, Event, HostBuffer, PreparedWeight, Stream};
 pub use manifest::{PluginLibrary, PluginManifest, discover_manifest_paths};

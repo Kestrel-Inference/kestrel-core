@@ -2,8 +2,6 @@
 
 //! Safe wrappers for the additive "dflash2.fast.ops" extension.
 
-use core::ffi::c_void;
-
 use kestrel_backend::{
     BackendError, Context, ExtensionTable, Plugin, PreparedWeight, Stream, TensorView,
     check_backend_status,
@@ -61,10 +59,12 @@ impl Dflash2FastOps {
     }
 
     fn from_table(table: &ExtensionTable) -> Result<Self, BackendError> {
-        let copied = validate_and_copy_fast_table(
-            table.version(),
-            table.raw_vtable_ptr(),
-            table.vtable_size(),
+        let copied = kestrel_backend::copy_extension_table::<KestrelDflash2FastExtensionV1>(
+            "dflash2.fast.ops",
+            KESTREL_DFLASH2_FAST_EXT_VERSION,
+            KESTREL_DFLASH2_FAST_EXT_V1_SIZE,
+            table,
+            validate_fast_table,
         )?;
         Ok(Self { table: copied })
     }
@@ -208,58 +208,22 @@ fn require_fast_fn<T: Copy>(function: Option<T>, field: &'static str) -> Result<
     })
 }
 
-fn validate_and_copy_fast_table(
-    version: u32,
-    vtable_ptr: *const c_void,
-    vtable_size: u32,
-) -> Result<KestrelDflash2FastExtensionV1, BackendError> {
-    if version != KESTREL_DFLASH2_FAST_EXT_VERSION {
-        return Err(BackendError::abi(format!(
-            "dflash2.fast.ops extension version {version} does not match expected {KESTREL_DFLASH2_FAST_EXT_VERSION}"
-        )));
-    }
-    if vtable_size < KESTREL_DFLASH2_FAST_EXT_V1_SIZE {
-        return Err(BackendError::abi(format!(
-            "dflash2.fast.ops extension vtable_size {vtable_size} is smaller than {KESTREL_DFLASH2_FAST_EXT_V1_SIZE}"
-        )));
-    }
-    if vtable_ptr.is_null() {
-        return Err(BackendError::abi(
-            "dflash2.fast.ops extension returned a null vtable pointer",
-        ));
-    }
-    // SAFETY: vtable_ptr is non-null and vtable_size >= 24 guarantees the
-    // struct_size word is readable; read_unaligned tolerates unaligned tables.
-    let header_size = unsafe { vtable_ptr.cast::<u32>().read_unaligned() };
-    if header_size < KESTREL_DFLASH2_FAST_EXT_V1_SIZE {
-        return Err(BackendError::abi(format!(
-            "dflash2.fast.ops extension table struct_size {header_size} is smaller than {KESTREL_DFLASH2_FAST_EXT_V1_SIZE}"
-        )));
-    }
-    // SAFETY: the table is at least KESTREL_DFLASH2_FAST_EXT_V1_SIZE bytes as
-    // validated above; read_unaligned reads a fully initialized v1 prefix.
-    let copied = unsafe {
-        vtable_ptr
-            .cast::<KestrelDflash2FastExtensionV1>()
-            .read_unaligned()
-    };
+fn validate_fast_table(copied: &KestrelDflash2FastExtensionV1) -> Result<(), String> {
     if copied.version != KESTREL_DFLASH2_FAST_EXT_VERSION {
-        return Err(BackendError::abi(format!(
-            "dflash2.fast.ops extension table version {} does not match expected {KESTREL_DFLASH2_FAST_EXT_VERSION}",
+        return Err(format!(
+            "version {} does not match expected {KESTREL_DFLASH2_FAST_EXT_VERSION}",
             copied.version
-        )));
+        ));
     }
     for (present, field) in [
         (copied.dflash2_table_gemm.is_some(), "dflash2_table_gemm"),
         (copied.dflash2_topk_merge.is_some(), "dflash2_topk_merge"),
     ] {
         if !present {
-            return Err(BackendError::abi(format!(
-                "dflash2.fast.ops extension table is missing function pointer `{field}`"
-            )));
+            return Err(format!("is missing function pointer `{field}`"));
         }
     }
-    Ok(copied)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -291,49 +255,26 @@ mod tests {
     }
 
     #[test]
-    fn fast_table_validates_header_and_entries() {
+    fn fast_table_validates_version_and_entries() {
         let table = full_table();
-        let pointer = (&table as *const KestrelDflash2FastExtensionV1).cast::<c_void>();
-        let copied = validate_and_copy_fast_table(
-            KESTREL_DFLASH2_FAST_EXT_VERSION,
-            pointer,
-            KESTREL_DFLASH2_FAST_EXT_V1_SIZE,
-        )
-        .expect("valid table");
-        assert_eq!(copied.struct_size, KESTREL_DFLASH2_FAST_EXT_V1_SIZE);
-        assert_eq!(copied.version, KESTREL_DFLASH2_FAST_EXT_VERSION);
-        assert!(copied.dflash2_table_gemm.is_some());
-        assert!(copied.dflash2_topk_merge.is_some());
+        validate_fast_table(&table).expect("valid table");
+        assert_eq!(table.struct_size, KESTREL_DFLASH2_FAST_EXT_V1_SIZE);
+        assert_eq!(table.version, KESTREL_DFLASH2_FAST_EXT_VERSION);
+        assert!(table.dflash2_table_gemm.is_some());
+        assert!(table.dflash2_topk_merge.is_some());
 
-        assert!(
-            validate_and_copy_fast_table(0, pointer, KESTREL_DFLASH2_FAST_EXT_V1_SIZE).is_err()
-        );
-        assert!(
-            validate_and_copy_fast_table(
-                KESTREL_DFLASH2_FAST_EXT_VERSION,
-                pointer,
-                KESTREL_DFLASH2_FAST_EXT_V1_SIZE - 1
-            )
-            .is_err()
-        );
-        assert!(
-            validate_and_copy_fast_table(
-                KESTREL_DFLASH2_FAST_EXT_VERSION,
-                std::ptr::null(),
-                KESTREL_DFLASH2_FAST_EXT_V1_SIZE
-            )
-            .is_err()
+        let mut wrong_table_version = full_table();
+        wrong_table_version.version = 2;
+        assert_eq!(
+            validate_fast_table(&wrong_table_version),
+            Err(format!(
+                "version 2 does not match expected {KESTREL_DFLASH2_FAST_EXT_VERSION}"
+            ))
         );
 
         let mut missing = full_table();
         missing.dflash2_topk_merge = None;
-        let missing_pointer = (&missing as *const KestrelDflash2FastExtensionV1).cast::<c_void>();
-        let error = validate_and_copy_fast_table(
-            KESTREL_DFLASH2_FAST_EXT_VERSION,
-            missing_pointer,
-            KESTREL_DFLASH2_FAST_EXT_V1_SIZE,
-        )
-        .expect_err("missing entry");
-        assert!(error.to_string().contains("dflash2_topk_merge"));
+        let error = validate_fast_table(&missing).expect_err("missing entry");
+        assert_eq!(error, "is missing function pointer `dflash2_topk_merge`");
     }
 }

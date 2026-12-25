@@ -517,6 +517,36 @@ pub fn build_block_table(
     Ok(table)
 }
 
+/// Builds the padded row-major `[1, max_blocks_per_seq]` block table for a
+/// single sequential sequence, reusing the host allocation across steps.
+/// Padding entries stay zero (a valid block id) and are ignored by validation
+/// and kernels because only `seq_len.div_ceil(block_size)` blocks are read.
+pub fn build_block_table_into(
+    pool: &PagedKvPool,
+    seq_id: u64,
+    max_blocks_per_seq: usize,
+    table: &mut Vec<i32>,
+) -> Result<(), EngineError> {
+    table.clear();
+    table.resize(max_blocks_per_seq, 0);
+    let blocks = pool.block_table(seq_id).ok_or_else(|| {
+        EngineError::Kv(format!("sequence {seq_id} is not registered in KV pool"))
+    })?;
+    if blocks.is_empty() {
+        return Err(EngineError::Kv(format!(
+            "sequence {seq_id} has no allocated KV blocks"
+        )));
+    }
+    if blocks.len() > max_blocks_per_seq {
+        return Err(EngineError::Kv(format!(
+            "sequence {seq_id} block table length {} exceeds capacity {max_blocks_per_seq}",
+            blocks.len()
+        )));
+    }
+    table[..blocks.len()].copy_from_slice(blocks);
+    Ok(())
+}
+
 pub fn assemble_outputs(
     finish_reasons: Vec<Option<FinishReason>>,
     generated: Vec<Vec<u32>>,

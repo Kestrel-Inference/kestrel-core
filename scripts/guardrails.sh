@@ -3,6 +3,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 command -v rg >/dev/null
 shopt -s nullglob
+source scripts/local_patch.sh
+local_patch_tmp="$(mktemp -d "${TMPDIR:-/tmp}/kestrel-guardrails-patch.XXXXXXXX")"
+trap 'rm -rf "$local_patch_tmp"' EXIT
 repos=(. ../kestrel-backend-* ../kestrel-model-*)
 
 reject() {
@@ -28,7 +31,7 @@ for repo in "${repos[@]}"; do
     git ls-files --cached --others --exclude-standard |
       awk '/\.(py|safetensors|gguf|qpack|dll|so|dylib|cubin|ptx)$/ { print "prohibited artifact: " $0;bad=1 } END {exit bad}'
     reject -g '*.rs' -g '*.cc' -g '*.cpp' -g '*.cu' -g '*.cuh' -g '*.h' -g '*.c' \
-      '\b(TODO|FIXME|XXX)\b|\bdbg!\s*\(|\buse\s+crate\s*::\s*\*\s*;|\b(libtorch|libpython)\b|[A-Za-z]:[\\/]Users[\\/]|/home/[^/]+/' .
+      '\b(TODO|FIXME|XXX)\b|\bdbg!\s*\(|\buse\s+crate\s*::\s*\*\s*;|\b(libtorch|libpython)\b|[A-Za-z]:[\\/]Users[\\/]|/home/[^/]+/|/Users/[A-Za-z0-9_.-]+/' .
     if [[ -f model.json || -f plugin.json ]]; then
       for manifest in model.json plugin.json; do
         [[ -f "$manifest" ]] || continue
@@ -43,7 +46,13 @@ for repo in "${repos[@]}"; do
     else
       exit 0
     fi
-    cargo tree --manifest-path "$manifest" --workspace --depth 1 --prefix depth --no-dedupe -e normal,build |
+    patch_args=()
+    if [[ "$repo" != . ]]; then
+      patch_file="$local_patch_tmp/$(printf '%s' "$repo" | tr '/.' '__').toml"
+      local_patch_for "$manifest" "$patch_file"
+      patch_args=(--config "$patch_file")
+    fi
+    cargo tree ${patch_args[@]+"${patch_args[@]}"} --manifest-path "$manifest" --workspace --depth 1 --prefix depth --no-dedupe -e normal,build |
       awk '
       /^0/ {owner=substr($1,2); next}
       /^1/ {
@@ -55,6 +64,7 @@ for repo in "${repos[@]}"; do
             (dep == "kestrel-serve" && owner != "kestrel-cli") ||
             (dep == "kestrel-engine" && owner !~ /^kestrel-(cli|serve|model-)/) ||
             (dep ~ /^kestrel-model-/ && dep !~ /(-abi|-protocol|-ext)$/ &&
+             dep != "kestrel-model-package" &&
              !(owner == "kestrel-model-qwen38" && dep == "kestrel-model-qwen4"))) {
           print "forbidden dependency: " owner " -> " dep; bad=1
         }
@@ -63,7 +73,10 @@ for repo in "${repos[@]}"; do
   )
 done
 for entry in crates/*/src/{lib,main}.rs; do
-  case "$entry" in crates/kestrel-backend/*|crates/*-ext/*) continue ;; esac
+  # kestrel-backend and *-ext are audited FFI/extension boundaries;
+  # kestrel-model-package is the audited model package ABI glue boundary
+  # (its lib.rs denies unsafe_op_in_unsafe_fn instead of forbidding unsafe).
+  case "$entry" in crates/kestrel-backend/*|crates/*-ext/*|crates/kestrel-model-package/*) continue ;; esac
   rg -q '^#!\[forbid\(unsafe_code\)\]' "$entry" || { echo "missing forbid(unsafe_code): $entry" >&2; exit 1; }
 done
 reject -i -g '*.rs' -g '!**/*-ext/**' -g '!**/kestrel-backend-conformance/**' \

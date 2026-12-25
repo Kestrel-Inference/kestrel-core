@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use core::ffi::c_void;
-
 use kestrel_backend::{
     BackendError, Context, ExtensionTable, Plugin, PreparedWeight, Stream, TensorView,
     check_backend_status,
@@ -90,10 +88,12 @@ impl Dflash2Ops {
     }
 
     fn from_table(table: &ExtensionTable) -> Result<Self, BackendError> {
-        let copied = validate_and_copy_dflash2_table(
-            table.version(),
-            table.raw_vtable_ptr(),
-            table.vtable_size(),
+        let copied = kestrel_backend::copy_extension_table::<KestrelDflash2ExtensionV1>(
+            "dflash2.ops",
+            KESTREL_DFLASH2_EXT_VERSION,
+            KESTREL_DFLASH2_EXT_V1_SIZE,
+            table,
+            validate_dflash2_table,
         )?;
         Ok(Self { table: copied })
     }
@@ -332,46 +332,12 @@ fn require_dflash2_fn<T: Copy>(
     })
 }
 
-fn validate_and_copy_dflash2_table(
-    version: u32,
-    vtable_ptr: *const c_void,
-    vtable_size: u32,
-) -> Result<KestrelDflash2ExtensionV1, BackendError> {
-    if version != KESTREL_DFLASH2_EXT_VERSION {
-        return Err(BackendError::abi(format!(
-            "dflash2.ops extension version {version} does not match expected {KESTREL_DFLASH2_EXT_VERSION}"
-        )));
-    }
-    if vtable_size < KESTREL_DFLASH2_EXT_V1_SIZE {
-        return Err(BackendError::abi(format!(
-            "dflash2.ops extension vtable_size {vtable_size} is smaller than {KESTREL_DFLASH2_EXT_V1_SIZE}"
-        )));
-    }
-    if vtable_ptr.is_null() {
-        return Err(BackendError::abi(
-            "dflash2.ops extension returned a null vtable pointer",
-        ));
-    }
-    // SAFETY: vtable_size >= KESTREL_DFLASH2_EXT_V1_SIZE (32) guarantees the first
-    // struct_size field is readable; read_unaligned tolerates unaligned tables.
-    let header_size = unsafe { vtable_ptr.cast::<u32>().read_unaligned() };
-    if header_size < KESTREL_DFLASH2_EXT_V1_SIZE {
-        return Err(BackendError::abi(format!(
-            "dflash2.ops extension table struct_size {header_size} is smaller than {KESTREL_DFLASH2_EXT_V1_SIZE}"
-        )));
-    }
-    // SAFETY: the table is at least KESTREL_DFLASH2_EXT_V1_SIZE bytes as validated
-    // above; read_unaligned reads a fully initialized v1 prefix.
-    let copied = unsafe {
-        vtable_ptr
-            .cast::<KestrelDflash2ExtensionV1>()
-            .read_unaligned()
-    };
+fn validate_dflash2_table(copied: &KestrelDflash2ExtensionV1) -> Result<(), String> {
     if copied.version != KESTREL_DFLASH2_EXT_VERSION {
-        return Err(BackendError::abi(format!(
-            "dflash2.ops extension table version {} does not match expected {KESTREL_DFLASH2_EXT_VERSION}",
+        return Err(format!(
+            "version {} does not match expected {KESTREL_DFLASH2_EXT_VERSION}",
             copied.version
-        )));
+        ));
     }
     for (present, field) in [
         (copied.dflash2_conv.is_some(), "dflash2_conv"),
@@ -379,12 +345,10 @@ fn validate_and_copy_dflash2_table(
         (copied.dflash2_selector.is_some(), "dflash2_selector"),
     ] {
         if !present {
-            return Err(BackendError::abi(format!(
-                "dflash2.ops extension table is missing function pointer `{field}`"
-            )));
+            return Err(format!("is missing function pointer `{field}`"));
         }
     }
-    Ok(copied)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -425,78 +389,28 @@ mod tests {
     }
 
     #[test]
-    fn dflash2_table_copy_validates_header_version_size_and_entries() {
+    fn dflash2_table_validation_checks_version_and_entries() {
         let table = full_table();
-        let pointer = (&table as *const KestrelDflash2ExtensionV1).cast::<c_void>();
-        let copied = validate_and_copy_dflash2_table(
-            KESTREL_DFLASH2_EXT_VERSION,
-            pointer,
-            KESTREL_DFLASH2_EXT_V1_SIZE,
-        )
-        .expect("valid table");
-        assert_eq!(copied.struct_size, KESTREL_DFLASH2_EXT_V1_SIZE);
-        assert_eq!(copied.version, KESTREL_DFLASH2_EXT_VERSION);
-        assert!(copied.dflash2_conv.is_some());
-        assert!(copied.dflash2_attention.is_some());
-        assert!(copied.dflash2_selector.is_some());
-
-        assert!(matches!(
-            validate_and_copy_dflash2_table(0, pointer, KESTREL_DFLASH2_EXT_V1_SIZE),
-            Err(BackendError::Abi { .. })
-        ));
-        assert!(matches!(
-            validate_and_copy_dflash2_table(
-                KESTREL_DFLASH2_EXT_VERSION,
-                pointer,
-                KESTREL_DFLASH2_EXT_V1_SIZE - 1
-            ),
-            Err(BackendError::Abi { .. })
-        ));
-        assert!(matches!(
-            validate_and_copy_dflash2_table(
-                KESTREL_DFLASH2_EXT_VERSION,
-                std::ptr::null(),
-                KESTREL_DFLASH2_EXT_V1_SIZE
-            ),
-            Err(BackendError::Abi { .. })
-        ));
-
-        let mut short_header = full_table();
-        short_header.struct_size = KESTREL_DFLASH2_EXT_V1_SIZE - 1;
-        let short_pointer = (&short_header as *const KestrelDflash2ExtensionV1).cast::<c_void>();
-        assert!(matches!(
-            validate_and_copy_dflash2_table(
-                KESTREL_DFLASH2_EXT_VERSION,
-                short_pointer,
-                KESTREL_DFLASH2_EXT_V1_SIZE
-            ),
-            Err(BackendError::Abi { .. })
-        ));
+        validate_dflash2_table(&table).expect("valid table");
+        assert_eq!(table.struct_size, KESTREL_DFLASH2_EXT_V1_SIZE);
+        assert_eq!(table.version, KESTREL_DFLASH2_EXT_VERSION);
+        assert!(table.dflash2_conv.is_some());
+        assert!(table.dflash2_attention.is_some());
+        assert!(table.dflash2_selector.is_some());
 
         let mut wrong_table_version = full_table();
         wrong_table_version.version = 2;
-        let wrong_pointer =
-            (&wrong_table_version as *const KestrelDflash2ExtensionV1).cast::<c_void>();
-        assert!(matches!(
-            validate_and_copy_dflash2_table(
-                KESTREL_DFLASH2_EXT_VERSION,
-                wrong_pointer,
-                KESTREL_DFLASH2_EXT_V1_SIZE
-            ),
-            Err(BackendError::Abi { .. })
-        ));
+        assert_eq!(
+            validate_dflash2_table(&wrong_table_version),
+            Err(format!(
+                "version 2 does not match expected {KESTREL_DFLASH2_EXT_VERSION}"
+            ))
+        );
 
         let mut missing = full_table();
         missing.dflash2_selector = None;
-        let missing_pointer = (&missing as *const KestrelDflash2ExtensionV1).cast::<c_void>();
-        let error = validate_and_copy_dflash2_table(
-            KESTREL_DFLASH2_EXT_VERSION,
-            missing_pointer,
-            KESTREL_DFLASH2_EXT_V1_SIZE,
-        )
-        .expect_err("missing entry");
-        assert!(matches!(error, BackendError::Abi { .. }));
-        assert!(error.to_string().contains("dflash2_selector"));
+        let error = validate_dflash2_table(&missing).expect_err("missing entry");
+        assert_eq!(error, "is missing function pointer `dflash2_selector`");
     }
 
     #[test]
