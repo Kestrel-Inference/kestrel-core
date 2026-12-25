@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use kestrel_backend::{Buffer, Context, Stream, TensorView};
+use std::cell::RefCell;
+
+use kestrel_backend::{Buffer, Context, HostBuffer, Stream, TensorView};
 use kestrel_backend_abi::{KESTREL_DTYPE_F32, KESTREL_DTYPE_INT32, KESTREL_DTYPE_UINT32};
 
 use super::DraftRuntimeError as ModelError;
@@ -194,6 +196,8 @@ pub(crate) struct DraftWorkspace {
     pub(crate) topk_logits: Buffer,
     pub(crate) selector_out: Buffer,
     pub(crate) selector_layout: SelectorOutputLayout,
+    /// Pinned host destination for the per-proposal selector readback.
+    pub(crate) selector_host: RefCell<Option<HostBuffer>>,
 
     pub(crate) ctx_proj: Buffer,
     pub(crate) ctx_norm: Buffer,
@@ -230,6 +234,7 @@ pub(crate) fn allocate(
     let selector_out = ctx
         .alloc_buffer(selector_layout.total_bytes)
         .map_err(backend_error)?;
+    let selector_host = RefCell::new(ctx.alloc_pinned_host(selector_layout.total_bytes).ok());
 
     let alloc = |shape: &[u64], elem: u64| alloc_shape(ctx, shape, elem);
     let b = block as u64;
@@ -272,6 +277,7 @@ pub(crate) fn allocate(
         topk_logits: alloc(&[r, top_k as u64], 4)?,
         selector_out,
         selector_layout,
+        selector_host,
         ctx_proj: alloc(&[chunk_u64, h], elem_size)?,
         ctx_norm: alloc(&[chunk_u64, h], elem_size)?,
         ctx_dummy_q,

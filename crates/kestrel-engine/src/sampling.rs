@@ -2,7 +2,7 @@
 
 use std::mem::size_of;
 
-use kestrel_backend::{BackendError, Buffer, Context, SampleArgs, Stream, TensorView};
+use kestrel_backend::{BackendError, Buffer, Context, HostBuffer, SampleArgs, Stream, TensorView};
 use kestrel_backend_abi::KESTREL_DTYPE_UINT32;
 
 use crate::batch::ActiveSequence;
@@ -11,6 +11,7 @@ use crate::types::{EngineError, SamplingParams};
 struct SampleOutput<'a> {
     tokens_buffer: &'a mut Option<Buffer>,
     host_bytes: &'a mut Vec<u8>,
+    host_pinned: &'a mut Option<HostBuffer>,
     tokens: &'a mut Vec<u32>,
 }
 
@@ -72,6 +73,7 @@ pub struct SampleScratch {
     seeds: Vec<u64>,
     min_p: Vec<f32>,
     host_bytes: Vec<u8>,
+    host_pinned: Option<HostBuffer>,
     tokens: Vec<u32>,
 }
 
@@ -97,6 +99,7 @@ impl SampleScratch {
         let Self {
             tokens_buffer,
             host_bytes,
+            host_pinned,
             tokens,
             ..
         } = self;
@@ -104,6 +107,7 @@ impl SampleScratch {
             SampleOutput {
                 tokens_buffer,
                 host_bytes,
+                host_pinned,
                 tokens,
             },
             context,
@@ -151,6 +155,7 @@ impl SampleScratch {
         let Self {
             tokens_buffer,
             host_bytes,
+            host_pinned,
             tokens,
             temperatures,
             top_p,
@@ -162,6 +167,7 @@ impl SampleScratch {
             SampleOutput {
                 tokens_buffer,
                 host_bytes,
+                host_pinned,
                 tokens,
             },
             context,
@@ -218,6 +224,7 @@ impl SampleScratch {
         let Self {
             tokens_buffer,
             host_bytes,
+            host_pinned,
             tokens,
             temperatures,
             top_p,
@@ -229,6 +236,7 @@ impl SampleScratch {
             SampleOutput {
                 tokens_buffer,
                 host_bytes,
+                host_pinned,
                 tokens,
             },
             context,
@@ -301,6 +309,7 @@ fn sample_rows_inner(
     let SampleOutput {
         tokens_buffer,
         host_bytes,
+        host_pinned,
         tokens,
     } = output;
     let LogitRows {
@@ -355,8 +364,16 @@ fn sample_rows_inner(
     context.sample(stream, &args).map_err(backend_error)?;
     // Plugin `copy_d2h` is stream-ordered after the sample kernel and
     // synchronizes before returning, so no extra `stream.sync()` is needed.
+    let needs_alloc = host_pinned
+        .as_ref()
+        .is_none_or(|buffer| buffer.len() < token_bytes_u64);
+    if needs_alloc && let Ok(buffer) = context.alloc_pinned_host(token_bytes_u64) {
+        *host_pinned = Some(buffer);
+    }
     let mut stack = [0u8; STACK_TOKEN_BYTES];
-    let bytes: &mut [u8] = if token_bytes <= stack.len() {
+    let bytes: &mut [u8] = if let Some(buffer) = host_pinned.as_mut() {
+        &mut buffer.as_mut_slice()[..token_bytes]
+    } else if token_bytes <= stack.len() {
         &mut stack[..token_bytes]
     } else {
         host_bytes.clear();

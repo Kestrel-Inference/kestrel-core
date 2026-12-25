@@ -12,7 +12,8 @@ mod packed;
 use kestrel_backend::{BackendError, Buffer, Context, PreparedWeight, Stream, WeightView};
 use kestrel_backend_abi::KESTREL_ERR_UNSUPPORTED;
 use kestrel_weights::{
-    W4_GROUP_SIZE, WeightReader, encode_f32_values, quantize_w4_group32, quantize_w8_per_channel,
+    W4_GROUP_SIZE, WeightReader, encode_f32_values, quantize_nvfp4_canonical, quantize_w4_group32,
+    quantize_w8_per_channel,
 };
 
 use super::DraftRuntimeError;
@@ -173,6 +174,56 @@ impl WeightLoader<'_> {
                             "invalid INT8 weight '{label}': {error}"
                         ))
                     })?;
+                self.prepare_or_unsupported(&view, label)
+            }
+            DraftDenseQuant::Nvfp4 => {
+                let eligible = label.starts_with("fc.weight")
+                    || label.contains(".self_attn.q_proj.")
+                    || label.contains(".self_attn.k_proj.")
+                    || label.contains(".self_attn.v_proj.")
+                    || label.contains(".self_attn.o_proj.")
+                    || label.contains(".mlp.gate_proj.")
+                    || label.contains(".mlp.up_proj.")
+                    || label.contains(".mlp.down_proj.")
+                    || label.contains(".mlp.gate_up")
+                    || label.contains(".attention_conv.kernel_projection.")
+                    || label.contains(".mlp_conv.kernel_projection.")
+                    || label.contains("candidate_selector.hidden_projection.");
+                if !eligible {
+                    let bytes = self.encode_dense(values)?;
+                    return self.prepare_dense_bytes(label, shape, &bytes);
+                }
+                if !shape[1].is_multiple_of(16) {
+                    return Err(DraftRuntimeError::Unsupported(format!(
+                        "weight '{label}' columns {} are not divisible by 16 for NVFP4 quantization",
+                        shape[1]
+                    )));
+                }
+                let mut max_abs = 0.0f32;
+                for &value in values {
+                    if !value.is_finite() {
+                        return Err(DraftRuntimeError::Weights(format!(
+                            "weight '{label}' contains a non-finite value and cannot be quantized to NVFP4"
+                        )));
+                    }
+                    max_abs = max_abs.max(value.abs());
+                }
+                let global = if max_abs == 0.0 {
+                    1.0
+                } else {
+                    max_abs / (6.0 * 448.0)
+                };
+                let rows = usize::try_from(shape[0]).map_err(|_| {
+                    DraftRuntimeError::Weights(format!("weight '{label}' rows exceed usize"))
+                })?;
+                let cols = usize::try_from(shape[1]).map_err(|_| {
+                    DraftRuntimeError::Weights(format!("weight '{label}' cols exceed usize"))
+                })?;
+                let (codes, scales) = quantize_nvfp4_canonical(values, rows, cols, global, label)
+                    .map_err(weight_error)?;
+                let view = WeightView::host_nvfp4(shape, &codes, &scales).map_err(|error| {
+                    DraftRuntimeError::Weights(format!("invalid NVFP4 weight '{label}': {error}"))
+                })?;
                 self.prepare_or_unsupported(&view, label)
             }
         }

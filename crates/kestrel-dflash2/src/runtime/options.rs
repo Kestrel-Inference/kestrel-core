@@ -25,6 +25,8 @@ pub enum DraftDenseQuant {
     W8,
     /// Canonical INT4 group-32 symmetric block-scaled storage (`w4`).
     W4,
+    /// Canonical NVFP4 (E2M1 group-16 with E4M3 scales) storage (`nvfp4`).
+    Nvfp4,
 }
 
 impl DraftDenseQuant {
@@ -34,8 +36,9 @@ impl DraftDenseQuant {
             "none" | "dense" | "off" | "native" => Ok(Self::Native),
             "w8" | "int8" | "per_channel" => Ok(Self::W8),
             "w4" | "int4" | "group32" => Ok(Self::W4),
+            "nvfp4" | "fp4" => Ok(Self::Nvfp4),
             other => Err(format!(
-                "unknown DFlash2 dense quantization '{other}' (expected none, w8, or w4)"
+                "unknown DFlash2 dense quantization '{other}' (expected none, w8, w4, or nvfp4)"
             )),
         }
     }
@@ -66,7 +69,7 @@ impl DraftLoadOptions {
         }
         if packed {
             self.dense
-        } else if self.dense == DraftDenseQuant::Native {
+        } else if matches!(self.dense, DraftDenseQuant::Native | DraftDenseQuant::Nvfp4) {
             DraftDenseQuant::Native
         } else {
             DraftDenseQuant::W8

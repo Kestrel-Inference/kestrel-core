@@ -74,6 +74,20 @@ fn prepared_matrix_bytes(
             let scales = product(&[rows, groups, F16_BYTES], "W4 scales")?;
             checked_add(data, scales, "W4 weight bytes")
         }
+        DraftDenseQuant::Nvfp4 => {
+            if rows == 0 || cols == 0 || !cols.is_multiple_of(16) {
+                return Err(DraftRuntimeError::Unsupported(format!(
+                    "NVFP4 weight columns {cols} must be positive and divisible by 16"
+                )));
+            }
+            let data = product(&[rows, cols], "NVFP4 elements")? / 2;
+            let groups = cols / 16;
+            let scales = product(&[rows, groups], "NVFP4 scales")?;
+            let scales = scales
+                .checked_add(4)
+                .ok_or_else(|| DraftRuntimeError::Weights("NVFP4 scales overflow".into()))?;
+            checked_add(data, scales, "NVFP4 weight bytes")
+        }
     }
 }
 

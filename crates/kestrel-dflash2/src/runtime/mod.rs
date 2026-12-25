@@ -17,6 +17,7 @@ mod forward;
 mod graph_cache;
 mod options;
 mod planning;
+mod proposal;
 mod restricted;
 mod rope;
 mod vocab;
