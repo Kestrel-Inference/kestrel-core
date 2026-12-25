@@ -29,6 +29,17 @@ struct RowParameters<'a> {
     min_p: &'a [f32],
 }
 
+/// Inputs for sampling one token from a single row of logits.
+pub struct SingleTokenSampleArgs<'a> {
+    pub context: &'a Context,
+    pub stream: &'a Stream,
+    pub logits: &'a Buffer,
+    pub dtype: u32,
+    pub vocab: usize,
+    pub sampling: &'a SamplingParams,
+    pub seed: u64,
+}
+
 /// Validates the sampling parameters accepted by the sequential token stream:
 /// a finite non-negative temperature and a finite top_p in `(0, 1]`.
 pub fn validate_sampling(sampling: &SamplingParams) -> Result<(), EngineError> {
@@ -240,6 +251,46 @@ impl SampleScratch {
     }
 }
 
+/// Samples a single token from one logits row using reusable scratch.
+pub fn sample_single_token(
+    scratch: &mut SampleScratch,
+    args: SingleTokenSampleArgs<'_>,
+) -> Result<u32, EngineError> {
+    let SingleTokenSampleArgs {
+        context,
+        stream,
+        logits,
+        dtype,
+        vocab,
+        sampling,
+        seed,
+    } = args;
+    let temperatures = [sampling.temperature];
+    let top_p = [sampling.top_p];
+    let top_k = [sampling.top_k];
+    let tokens = scratch.sample_rows(
+        context,
+        stream,
+        logits,
+        dtype,
+        1,
+        vocab,
+        &temperatures,
+        &top_p,
+        &top_k,
+        &[seed],
+        &[sampling.min_p],
+    )?;
+    first_sampled_token(tokens)
+}
+
+fn first_sampled_token(tokens: &[u32]) -> Result<u32, EngineError> {
+    tokens
+        .first()
+        .copied()
+        .ok_or_else(|| EngineError::Backend("sample returned no token".to_string()))
+}
+
 fn sample_rows_inner(
     output: SampleOutput<'_>,
     context: &Context,
@@ -322,4 +373,56 @@ fn sample_rows_inner(
 
 fn backend_error(error: BackendError) -> EngineError {
     EngineError::Backend(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{first_sampled_token, validate_sampling};
+    use crate::types::{EngineError, SamplingParams};
+
+    fn params(temperature: f32, top_p: f32) -> SamplingParams {
+        SamplingParams {
+            temperature,
+            top_p,
+            top_k: 0,
+            min_p: 0.0,
+            seed: 0,
+        }
+    }
+
+    #[test]
+    fn first_sampled_token_returns_first_entry() {
+        assert_eq!(first_sampled_token(&[42]).expect("single token"), 42);
+        assert_eq!(first_sampled_token(&[7, 9]).expect("first token"), 7);
+    }
+
+    #[test]
+    fn empty_sampled_tokens_report_backend_error() {
+        let error = first_sampled_token(&[]).expect_err("empty token slice must fail");
+        assert!(matches!(
+            error,
+            EngineError::Backend(message) if message == "sample returned no token"
+        ));
+    }
+
+    #[test]
+    fn validate_sampling_accepts_valid_parameters() {
+        assert!(validate_sampling(&params(0.0, 1.0)).is_ok());
+        assert!(validate_sampling(&params(0.7, 0.9)).is_ok());
+    }
+
+    #[test]
+    fn validate_sampling_rejects_invalid_parameters() {
+        for invalid in [
+            params(f32::NAN, 1.0),
+            params(f32::INFINITY, 1.0),
+            params(-0.1, 1.0),
+            params(0.7, 0.0),
+            params(0.7, 1.1),
+            params(0.7, f32::NAN),
+        ] {
+            let error = validate_sampling(&invalid).expect_err("invalid sampling must fail");
+            assert!(matches!(error, EngineError::InvalidArgument(_)));
+        }
+    }
 }
