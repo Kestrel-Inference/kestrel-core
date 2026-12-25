@@ -137,7 +137,8 @@ pub fn estimate_weight_bytes(
         prepared_matrix_bytes(rank, hidden, mode)?,
         "dflash2 weight bytes",
     )?;
-    let codebook_bytes = prepared_matrix_bytes(vocab, rank, options.codebook_mode(config.nvfp4))?;
+    let codebook_bytes =
+        prepared_matrix_bytes(vocab, rank, options.codebook_mode(config.nvfp4, rank))?;
     matrix_bytes = checked_add(
         matrix_bytes,
         product(&[2, codebook_bytes], "dflash2 codebook bytes")?,

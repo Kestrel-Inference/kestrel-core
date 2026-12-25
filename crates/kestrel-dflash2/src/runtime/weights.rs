@@ -447,7 +447,7 @@ pub(super) fn load(
     // quantization is enabled; an explicit Native policy keeps dense tables.
     // Restricted draft vocabularies map dynamic context rows back to real
     // token ids, so selectors always use the full token-id codebooks.
-    let codebook_mode = options.codebook_mode(config.nvfp4);
+    let codebook_mode = options.codebook_mode(config.nvfp4, rank as u64);
     let predecessor_codebook = loader.load_matrix(
         "candidate_selector.predecessor_codebook",
         &[vocab, rank],

@@ -69,7 +69,7 @@ impl Default for DraftLoadOptions {
 }
 
 impl DraftLoadOptions {
-    pub(super) fn codebook_mode(self, packed: bool) -> DraftDenseQuant {
+    pub(super) fn codebook_mode(self, packed: bool, columns: u64) -> DraftDenseQuant {
         if let Some(codebook) = self.codebook {
             return codebook;
         }
@@ -77,6 +77,11 @@ impl DraftLoadOptions {
             self.dense
         } else if matches!(self.dense, DraftDenseQuant::Native | DraftDenseQuant::Nvfp4) {
             DraftDenseQuant::Native
+        } else if self.dense == DraftDenseQuant::W8
+            && self.mlp == DraftDenseQuant::W4
+            && columns.is_multiple_of(32)
+        {
+            DraftDenseQuant::W4
         } else {
             DraftDenseQuant::W8
         }
@@ -208,27 +213,31 @@ mod selector_tests {
             DraftDenseQuant::Native,
         ] {
             let options = DraftLoadOptions::new(mode);
-            assert_eq!(options.codebook_mode(true), mode);
+            assert_eq!(options.codebook_mode(true, 256), mode);
         }
     }
 
     #[test]
     fn legacy_selector_codebooks_default_to_w8_but_keep_explicit_native() {
         assert_eq!(
-            DraftLoadOptions::new(DraftDenseQuant::W8).codebook_mode(false),
+            DraftLoadOptions::new(DraftDenseQuant::W8).codebook_mode(false, 256),
             DraftDenseQuant::W8
         );
         assert_eq!(
-            DraftLoadOptions::new(DraftDenseQuant::W4).codebook_mode(false),
+            DraftLoadOptions::new(DraftDenseQuant::W4).codebook_mode(false, 256),
             DraftDenseQuant::W8,
             "W4 projection policy keeps the large selector codebooks at W8"
         );
         assert_eq!(
-            DraftLoadOptions::new(DraftDenseQuant::Native).codebook_mode(false),
+            DraftLoadOptions::new(DraftDenseQuant::Native).codebook_mode(false, 256),
             DraftDenseQuant::Native
         );
         assert_eq!(
-            DraftLoadOptions::default().codebook_mode(false),
+            DraftLoadOptions::default().codebook_mode(false, 256),
+            DraftDenseQuant::W4
+        );
+        assert_eq!(
+            DraftLoadOptions::default().codebook_mode(false, 4),
             DraftDenseQuant::W8
         );
     }
@@ -239,17 +248,17 @@ mod selector_tests {
             DraftLoadOptions::new(DraftDenseQuant::W8).with_codebook(DraftDenseQuant::Native);
         assert_eq!(native_codebooks.dense, DraftDenseQuant::W8);
         assert_eq!(
-            native_codebooks.codebook_mode(false),
+            native_codebooks.codebook_mode(false, 256),
             DraftDenseQuant::Native
         );
         assert_eq!(
-            native_codebooks.codebook_mode(true),
+            native_codebooks.codebook_mode(true, 256),
             DraftDenseQuant::Native
         );
 
         let w8_codebooks =
             DraftLoadOptions::new(DraftDenseQuant::Native).with_codebook(DraftDenseQuant::W8);
-        assert_eq!(w8_codebooks.codebook_mode(false), DraftDenseQuant::W8);
-        assert_eq!(w8_codebooks.codebook_mode(true), DraftDenseQuant::W8);
+        assert_eq!(w8_codebooks.codebook_mode(false, 256), DraftDenseQuant::W8);
+        assert_eq!(w8_codebooks.codebook_mode(true, 256), DraftDenseQuant::W8);
     }
 }
