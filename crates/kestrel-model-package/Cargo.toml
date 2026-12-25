@@ -11,4 +11,5 @@ workspace = true
 kestrel-engine.workspace = true
 kestrel-model-abi.workspace = true
 kestrel-model-protocol.workspace = true
+kestrel-models.workspace = true
 serde_json.workspace = true

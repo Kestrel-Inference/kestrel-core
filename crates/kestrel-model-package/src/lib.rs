@@ -34,6 +34,7 @@ pub use chat::protocol_chat_render;
 pub use engine::{
     EngineCreateParams, PackageEngine, engine_create, engine_destroy, engine_generate, engine_stats,
 };
+pub use media::validate_single_frame_rgb;
 pub use plugin::{Package, PackageInfo, api, open_v1, query_v1};
 pub use protocol::{
     output_parser_destroy, output_parser_push, protocol_create, protocol_destroy,

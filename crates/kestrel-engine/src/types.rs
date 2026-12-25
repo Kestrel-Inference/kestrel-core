@@ -241,6 +241,27 @@ pub fn validate_request_media(request: &GenerateRequest, index: usize) -> Result
     Ok(())
 }
 
+/// Validates the single-sequence logits metadata produced by a model package
+/// forward pass.
+pub fn validate_single_logits(
+    model_name: &str,
+    rows: usize,
+    logits_dtype: u32,
+    compute_dtype: u32,
+) -> Result<(), EngineError> {
+    if rows != 1 {
+        return Err(EngineError::Backend(format!(
+            "{model_name} forward returned {rows} logit rows for 1 sequence"
+        )));
+    }
+    if logits_dtype != compute_dtype {
+        return Err(EngineError::Backend(format!(
+            "{model_name} logits dtype {logits_dtype} does not match compute dtype {compute_dtype}"
+        )));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct GenerateRequest {
     pub prompt: Vec<u32>,
@@ -299,7 +320,7 @@ pub enum EngineError {
 
 #[cfg(test)]
 mod tests {
-    use super::{EngineError, RequestMedia, SamplingParams};
+    use super::{EngineError, RequestMedia, SamplingParams, validate_single_logits};
 
     #[test]
     fn greedy_sampling_params_are_deterministic() {
@@ -377,6 +398,26 @@ mod tests {
         ];
         for bad in invalid_cases {
             assert!(bad.validate(0, 8).is_err());
+        }
+    }
+
+    #[test]
+    fn single_logits_validation_reports_row_and_dtype_mismatch() {
+        assert!(validate_single_logits("Muse-Glimmer", 1, 2, 2).is_ok());
+        assert!(validate_single_logits("Mistral 5", 1, 7, 7).is_ok());
+        match validate_single_logits("Muse-Glimmer", 2, 2, 2) {
+            Err(EngineError::Backend(message)) => assert_eq!(
+                message,
+                "Muse-Glimmer forward returned 2 logit rows for 1 sequence"
+            ),
+            other => panic!("expected backend row error, got {other:?}"),
+        }
+        match validate_single_logits("Mistral 5", 1, 1, 2) {
+            Err(EngineError::Backend(message)) => assert_eq!(
+                message,
+                "Mistral 5 logits dtype 1 does not match compute dtype 2"
+            ),
+            other => panic!("expected backend dtype error, got {other:?}"),
         }
     }
 

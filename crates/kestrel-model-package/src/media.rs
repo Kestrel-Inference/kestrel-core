@@ -7,6 +7,7 @@ use std::mem::size_of;
 use kestrel_engine::RequestMedia;
 use kestrel_model_abi::{KestrelModelMediaInfo, KestrelModelMediaItem};
 use kestrel_model_protocol::{ChatMediaInfo, fnv1a_64_rgb_image, validate_chat_media_info};
+use kestrel_models::ModelError;
 
 pub(crate) fn collect_chat_media(
     ptr: *const KestrelModelMediaInfo,
@@ -98,6 +99,54 @@ pub(crate) fn copy_media_items(
         });
     }
     Ok(media)
+}
+
+/// Validates one single-frame RGB image media payload for vision models that
+/// accept image media only.
+pub fn validate_single_frame_rgb(
+    item: &RequestMedia,
+    model_label: &str,
+    kind_suffix: &str,
+) -> Result<(), ModelError> {
+    if item.kind != 0 {
+        return Err(ModelError::Unsupported(format!(
+            "media {} has kind {}; {model_label} vision supports image media only (kind 0){kind_suffix}",
+            item.media_index, item.kind
+        )));
+    }
+    if item.frame_count != 1 {
+        return Err(ModelError::Unsupported(format!(
+            "media {} has frame_count {}; {model_label} vision supports single-frame images only",
+            item.media_index, item.frame_count
+        )));
+    }
+    if item.width == 0 || item.height == 0 {
+        return Err(ModelError::InvalidInput(format!(
+            "media {} width and height must be positive",
+            item.media_index
+        )));
+    }
+    let expected_pixels = u64::from(item.width)
+        .checked_mul(u64::from(item.height))
+        .and_then(|value| value.checked_mul(3))
+        .ok_or_else(|| {
+            ModelError::InvalidInput(format!("media {} pixel size overflows", item.media_index))
+        })?;
+    if item.pixels.len() as u64 != expected_pixels {
+        return Err(ModelError::InvalidInput(format!(
+            "media {} pixels length {} does not match width*height*3={expected_pixels}",
+            item.media_index,
+            item.pixels.len()
+        )));
+    }
+    let actual_hash = fnv1a_64_rgb_image(item.width, item.height, &item.pixels);
+    if item.content_hash != actual_hash {
+        return Err(ModelError::InvalidInput(format!(
+            "media {} content_hash {} does not match payload hash {actual_hash}",
+            item.media_index, item.content_hash
+        )));
+    }
+    Ok(())
 }
 
 fn validated_pixels(index: usize, item: &KestrelModelMediaItem) -> Result<&[u8], String> {
@@ -192,4 +241,129 @@ fn visual_positions(
         ));
     }
     Ok(positions.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use kestrel_engine::RequestMedia;
+    use kestrel_model_protocol::fnv1a_64_rgb_image;
+    use kestrel_models::ModelError;
+
+    use super::validate_single_frame_rgb;
+
+    fn valid_media() -> RequestMedia {
+        let pixels = vec![1, 2, 3];
+        let content_hash = fnv1a_64_rgb_image(1, 1, &pixels);
+        RequestMedia {
+            media_index: 0,
+            kind: 0,
+            width: 1,
+            height: 1,
+            frame_count: 1,
+            content_hash,
+            pixels,
+            ..RequestMedia::default()
+        }
+    }
+
+    fn invalid_input_message(error: ModelError) -> String {
+        match error {
+            ModelError::InvalidInput(message) => message,
+            other => panic!("expected invalid input error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn single_frame_rgb_accepts_valid_image() {
+        let media = valid_media();
+        assert!(
+            validate_single_frame_rgb(&media, "Muse-Glimmer", "; video/audio are unsupported")
+                .is_ok()
+        );
+        assert!(validate_single_frame_rgb(&media, "Mistral 5", "").is_ok());
+    }
+
+    #[test]
+    fn single_frame_rgb_rejects_kind_and_frame_count() {
+        let bad_kind = RequestMedia {
+            kind: 1,
+            ..valid_media()
+        };
+        match validate_single_frame_rgb(&bad_kind, "Muse-Glimmer", "; video/audio are unsupported")
+        {
+            Err(ModelError::Unsupported(message)) => assert_eq!(
+                message,
+                "media 0 has kind 1; Muse-Glimmer vision supports image media only (kind 0); video/audio are unsupported"
+            ),
+            other => panic!("expected unsupported kind error, got {other:?}"),
+        }
+        match validate_single_frame_rgb(&bad_kind, "Mistral 5", "") {
+            Err(ModelError::Unsupported(message)) => assert_eq!(
+                message,
+                "media 0 has kind 1; Mistral 5 vision supports image media only (kind 0)"
+            ),
+            other => panic!("expected unsupported kind error, got {other:?}"),
+        }
+        let bad_frames = RequestMedia {
+            frame_count: 2,
+            ..valid_media()
+        };
+        match validate_single_frame_rgb(&bad_frames, "Mistral 5", "") {
+            Err(ModelError::Unsupported(message)) => assert_eq!(
+                message,
+                "media 0 has frame_count 2; Mistral 5 vision supports single-frame images only"
+            ),
+            other => panic!("expected unsupported frame_count error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn single_frame_rgb_rejects_invalid_payloads() {
+        let zero_width = RequestMedia {
+            width: 0,
+            ..valid_media()
+        };
+        assert_eq!(
+            invalid_input_message(
+                validate_single_frame_rgb(&zero_width, "Mistral 5", "").expect_err("zero width")
+            ),
+            "media 0 width and height must be positive"
+        );
+        let overflow = RequestMedia {
+            width: u32::MAX,
+            height: u32::MAX,
+            pixels: Vec::new(),
+            ..valid_media()
+        };
+        assert_eq!(
+            invalid_input_message(
+                validate_single_frame_rgb(&overflow, "Mistral 5", "").expect_err("overflow")
+            ),
+            "media 0 pixel size overflows"
+        );
+        let bad_pixels = RequestMedia {
+            pixels: vec![1, 2],
+            ..valid_media()
+        };
+        assert_eq!(
+            invalid_input_message(
+                validate_single_frame_rgb(&bad_pixels, "Mistral 5", "").expect_err("pixels")
+            ),
+            "media 0 pixels length 2 does not match width*height*3=3"
+        );
+        let media = valid_media();
+        let bad_hash = RequestMedia {
+            content_hash: media.content_hash.wrapping_add(1),
+            ..valid_media()
+        };
+        assert_eq!(
+            invalid_input_message(
+                validate_single_frame_rgb(&bad_hash, "Mistral 5", "").expect_err("hash")
+            ),
+            format!(
+                "media 0 content_hash {} does not match payload hash {}",
+                bad_hash.content_hash, media.content_hash
+            )
+        );
+    }
 }

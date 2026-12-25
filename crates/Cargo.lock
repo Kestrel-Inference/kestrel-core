@@ -1139,6 +1139,7 @@ dependencies = [
  "kestrel-engine",
  "kestrel-model-abi",
  "kestrel-model-protocol",
+ "kestrel-models",
  "serde_json",
 ]
 
