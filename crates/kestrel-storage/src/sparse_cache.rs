@@ -72,7 +72,7 @@ impl SparsePageCache {
     /// Loads one page, promoting a cached page to most-recently-used or reading
     /// it from the sparse backing (zero-filled when never written).
     pub fn load_page(&mut self, page_id: u64) -> Result<Arc<[u8; PAGE_SIZE]>, StorageError> {
-        self.check_page(page_id)?;
+        self.validate_page(page_id)?;
         if let Some(entry) = self.entries.get_mut(&page_id) {
             let old_tick = entry.tick;
             self.lru.remove(&old_tick);
@@ -108,7 +108,7 @@ impl SparsePageCache {
 
     /// Writes one page into the sparse backing and the LRU cache.
     pub fn put_page(&mut self, page_id: u64, data: [u8; PAGE_SIZE]) -> Result<(), StorageError> {
-        self.check_page(page_id)?;
+        self.validate_page(page_id)?;
         self.put_validated(page_id, data)
     }
 
@@ -129,7 +129,7 @@ impl SparsePageCache {
             )));
         }
         for &page_id in page_ids {
-            self.check_page(page_id.0)?;
+            self.validate_page(page_id.0)?;
         }
         if page_ids.is_empty() {
             return Ok(());
@@ -187,7 +187,7 @@ impl SparsePageCache {
         Ok(())
     }
 
-    fn check_page(&self, page_id: u64) -> Result<(), StorageError> {
+    pub(crate) fn validate_page(&self, page_id: u64) -> Result<(), StorageError> {
         if page_id >= self.page_count {
             return Err(StorageError::InvalidArgument(format!(
                 "sparse page {page_id} is outside total page count {}",
