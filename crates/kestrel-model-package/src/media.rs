@@ -2,6 +2,7 @@
 
 //! ABI media descriptors are borrowed only until validation and the final copy.
 
+use std::collections::HashSet;
 use std::mem::size_of;
 
 use kestrel_engine::RequestMedia;
@@ -149,6 +150,141 @@ pub fn validate_single_frame_rgb(
     Ok(())
 }
 
+/// Tracks `media_index` values seen so far while validating media in request
+/// order, reporting the first duplicate by request position.
+#[derive(Default)]
+pub struct MediaIndexTracker {
+    seen: HashSet<u32>,
+}
+
+impl MediaIndexTracker {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            seen: HashSet::with_capacity(capacity),
+        }
+    }
+
+    /// Records the media at `position`, failing on a duplicate `media_index`.
+    pub fn check(&mut self, position: usize, item: &RequestMedia) -> Result<(), ModelError> {
+        if !self.seen.insert(item.media_index) {
+            return Err(ModelError::InvalidInput(format!(
+                "media[{position}] duplicate media_index {}",
+                item.media_index
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Rejects duplicate `media_index` values, reporting the first duplicate by
+/// request position.
+pub fn validate_unique_media_indices(media: &[RequestMedia]) -> Result<(), ModelError> {
+    let mut tracker = MediaIndexTracker::new(media.len());
+    for (position, item) in media.iter().enumerate() {
+        tracker.check(position, item)?;
+    }
+    Ok(())
+}
+
+/// Sorts media token spans in place and rejects any overlap.
+pub fn validate_non_overlapping_spans(spans: &mut [(usize, usize)]) -> Result<(), ModelError> {
+    spans.sort_unstable();
+    for pair in spans.windows(2) {
+        if pair[1].0 < pair[0].1 {
+            return Err(ModelError::InvalidInput(
+                "media token spans overlap; media plans must be non-overlapping in prompt order"
+                    .to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Rejects prompt tokens listed in `tokens_to_reject` outside allowed indices.
+pub fn validate_no_stray_media_tokens(
+    prompt: &[u32],
+    allowed: &[bool],
+    tokens_to_reject: &[u32],
+    kind: &str,
+) -> Result<(), ModelError> {
+    for (index, &token) in prompt.iter().enumerate() {
+        if tokens_to_reject.contains(&token) && !allowed.get(index).copied().unwrap_or(false) {
+            return Err(ModelError::InvalidInput(format!(
+                "prompt token {token} at index {index} is a {kind} token outside any media span"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Media-order visual positions with the starting row offset of each media item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaRowLayout {
+    pub positions: Vec<u32>,
+    pub row_offsets: Vec<usize>,
+    pub total_rows: usize,
+}
+
+/// Concatenates visual token positions in media order and records per-media
+/// starting row offsets.
+pub fn media_row_layout(media: &[RequestMedia]) -> Result<MediaRowLayout, ModelError> {
+    let mut positions = Vec::new();
+    let mut row_offsets = Vec::with_capacity(media.len());
+    let mut total_rows = 0usize;
+    for item in media {
+        row_offsets.push(total_rows);
+        total_rows = total_rows
+            .checked_add(item.visual_token_positions.len())
+            .ok_or_else(|| {
+                ModelError::InvalidInput("media projected row total overflows".to_string())
+            })?;
+        positions.extend_from_slice(&item.visual_token_positions);
+    }
+    Ok(MediaRowLayout {
+        positions,
+        row_offsets,
+        total_rows,
+    })
+}
+
+/// Computes prefix row offsets for unique encoded images.
+pub fn unique_row_offsets(unique_rows: &[usize]) -> Result<Vec<usize>, ModelError> {
+    let mut offsets = Vec::with_capacity(unique_rows.len());
+    let mut total_rows = 0usize;
+    for &rows in unique_rows {
+        offsets.push(total_rows);
+        total_rows = total_rows.checked_add(rows).ok_or_else(|| {
+            ModelError::InvalidInput("vision projected row total overflows".to_string())
+        })?;
+    }
+    Ok(offsets)
+}
+
+/// Maps prompt positions inside `[chunk_start, chunk_end)` to chunk-local
+/// offsets and positions outside the chunk to `-1`.
+pub fn chunk_local_positions(
+    positions: &[u32],
+    chunk_start: usize,
+    chunk_end: usize,
+    overflow_message: &str,
+) -> Result<Option<Vec<i32>>, ModelError> {
+    let mut any = false;
+    let mut relative = Vec::with_capacity(positions.len());
+    for &position in positions {
+        let position = position as usize;
+        if position >= chunk_start && position < chunk_end {
+            any = true;
+            relative.push(
+                i32::try_from(position - chunk_start)
+                    .map_err(|_| ModelError::InvalidInput(overflow_message.to_string()))?,
+            );
+        } else {
+            relative.push(-1);
+        }
+    }
+    Ok(any.then_some(relative))
+}
+
 fn validated_pixels(index: usize, item: &KestrelModelMediaItem) -> Result<&[u8], String> {
     let expected = u64::from(item.frame_count)
         .checked_mul(u64::from(item.width))
@@ -249,7 +385,11 @@ mod tests {
     use kestrel_model_protocol::fnv1a_64_rgb_image;
     use kestrel_models::ModelError;
 
-    use super::validate_single_frame_rgb;
+    use super::{
+        MediaRowLayout, chunk_local_positions, media_row_layout, unique_row_offsets,
+        validate_no_stray_media_tokens, validate_non_overlapping_spans, validate_single_frame_rgb,
+        validate_unique_media_indices,
+    };
 
     fn valid_media() -> RequestMedia {
         let pixels = vec![1, 2, 3];
@@ -271,6 +411,123 @@ mod tests {
             ModelError::InvalidInput(message) => message,
             other => panic!("expected invalid input error, got {other:?}"),
         }
+    }
+
+    fn media_with_index(media_index: u32) -> RequestMedia {
+        RequestMedia {
+            media_index,
+            ..RequestMedia::default()
+        }
+    }
+
+    #[test]
+    fn unique_media_indices_accept_unique_and_reject_duplicates() {
+        let unique = [media_with_index(0), media_with_index(1)];
+        assert!(validate_unique_media_indices(&unique).is_ok());
+        let duplicate = [media_with_index(4), media_with_index(4)];
+        assert_eq!(
+            invalid_input_message(
+                validate_unique_media_indices(&duplicate).expect_err("duplicate media index")
+            ),
+            "media[1] duplicate media_index 4"
+        );
+    }
+
+    #[test]
+    fn non_overlapping_spans_sorts_and_rejects_overlaps() {
+        let mut disjoint = [(4usize, 6usize), (0, 2), (2, 4)];
+        assert!(validate_non_overlapping_spans(&mut disjoint).is_ok());
+        assert_eq!(disjoint, [(0, 2), (2, 4), (4, 6)]);
+        let mut overlapping = [(4usize, 8usize), (0, 5)];
+        assert_eq!(
+            invalid_input_message(
+                validate_non_overlapping_spans(&mut overlapping).expect_err("overlapping spans")
+            ),
+            "media token spans overlap; media plans must be non-overlapping in prompt order"
+        );
+    }
+
+    #[test]
+    fn stray_media_tokens_require_allowed_indices() {
+        let prompt = [1u32, 9, 2, 9, 3];
+        let allowed = [false, true, false, true, false];
+        assert!(validate_no_stray_media_tokens(&prompt, &allowed, &[9], "image").is_ok());
+        let stray = [1u32, 9, 2];
+        let none_allowed = [false; 3];
+        assert_eq!(
+            invalid_input_message(
+                validate_no_stray_media_tokens(&stray, &none_allowed, &[9], "vision")
+                    .expect_err("stray token")
+            ),
+            "prompt token 9 at index 1 is a vision token outside any media span"
+        );
+        // A short allow-list must not silently accept tokens past its end.
+        assert!(validate_no_stray_media_tokens(&stray, &[false], &[9], "image").is_err());
+    }
+
+    #[test]
+    fn media_row_layout_concatenates_media_order_positions() {
+        let media = [
+            RequestMedia {
+                visual_token_positions: vec![2, 3],
+                ..RequestMedia::default()
+            },
+            RequestMedia {
+                visual_token_positions: Vec::new(),
+                ..RequestMedia::default()
+            },
+            RequestMedia {
+                visual_token_positions: vec![7, 8, 9],
+                ..RequestMedia::default()
+            },
+        ];
+        let layout = media_row_layout(&media).expect("layout");
+        assert_eq!(
+            layout,
+            MediaRowLayout {
+                positions: vec![2, 3, 7, 8, 9],
+                row_offsets: vec![0, 2, 2],
+                total_rows: 5,
+            }
+        );
+    }
+
+    #[test]
+    fn unique_row_offsets_accumulate_and_reject_overflow() {
+        assert_eq!(
+            unique_row_offsets(&[2, 3, 4]).expect("offsets"),
+            vec![0, 2, 5]
+        );
+        assert_eq!(
+            invalid_input_message(
+                unique_row_offsets(&[usize::MAX, 1]).expect_err("overflowing offsets")
+            ),
+            "vision projected row total overflows"
+        );
+    }
+
+    #[test]
+    fn chunk_local_positions_map_range_and_reject_overflow() {
+        assert_eq!(
+            chunk_local_positions(&[1, 2, 3, 4], 2, 4, "chunk offset overflows").expect("range"),
+            Some(vec![-1, 0, 1, -1])
+        );
+        assert_eq!(
+            chunk_local_positions(&[1, 4], 2, 4, "chunk offset overflows").expect("outside"),
+            None
+        );
+        assert_eq!(
+            invalid_input_message(
+                chunk_local_positions(
+                    &[u32::MAX - 1],
+                    0,
+                    u32::MAX as usize,
+                    "vision chunk-local position exceeds i32",
+                )
+                .expect_err("overflowing local offset")
+            ),
+            "vision chunk-local position exceeds i32"
+        );
     }
 
     #[test]

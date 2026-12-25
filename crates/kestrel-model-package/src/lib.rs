@@ -34,7 +34,11 @@ pub use chat::protocol_chat_render;
 pub use engine::{
     EngineCreateParams, PackageEngine, engine_create, engine_destroy, engine_generate, engine_stats,
 };
-pub use media::validate_single_frame_rgb;
+pub use media::{
+    MediaIndexTracker, MediaRowLayout, chunk_local_positions, media_row_layout, unique_row_offsets,
+    validate_no_stray_media_tokens, validate_non_overlapping_spans, validate_single_frame_rgb,
+    validate_unique_media_indices,
+};
 pub use plugin::{Package, PackageInfo, api, open_v1, query_v1};
 pub use protocol::{
     output_parser_destroy, output_parser_push, protocol_create, protocol_destroy,
