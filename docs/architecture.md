@@ -55,7 +55,12 @@ protocol callbacks, and JSON option value parsers. Model packages implement the
 `PackageEngine` implementation for batch generation and stats. Shared engine
 runtime pieces live in `kestrel-engine`: `decode_graph` owns the decode-graph
 warm-up/capture/replay policy and `prefix_cache` owns the byte-bounded prefix
-snapshot LRU and its environment resolution.
+snapshot LRU and its environment resolution. `kestrel-storage` owns the sparse
+in-memory page cache and the memory/file `TieredPageStore` (bounded async
+prefetch queue and page counters); `kestrel_backend::copy_extension_table`
+validates and copies model extension vtables. The shared `decode_graph` driver
+also owns the replay/capture/eager decision and warm-up bookkeeping, while model
+engines keep only their geometry and forward-call glue.
 
 ### Execution and validation boundaries
 

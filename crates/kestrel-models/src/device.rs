@@ -76,6 +76,62 @@ pub fn f32s_to_ne_bytes(values: &[f32]) -> Vec<u8> {
     bytes
 }
 
+/// Bytes per 32-bit metadata word.
+pub const WORD_BYTES: usize = 4;
+
+/// Byte size of `count` 32-bit words, checking for overflow.
+pub fn word_bytes(count: usize, what: &str) -> Result<u64, ModelError> {
+    let bytes = count
+        .checked_mul(WORD_BYTES)
+        .ok_or_else(|| ModelError::Backend(format!("{what} byte size overflows usize")))?;
+    u64::try_from(bytes).map_err(|_| ModelError::Backend(format!("{what} byte size exceeds u64")))
+}
+
+/// Allocates a device buffer holding `count` 32-bit words.
+pub fn alloc_words(ctx: &Context, count: usize, what: &str) -> Result<Buffer, ModelError> {
+    ctx.alloc_buffer(word_bytes(count, what)?)
+        .map_err(backend_error)
+}
+
+/// Encodes 32-bit word values into `scratch`, reusing its allocation.
+pub fn fill_words<T: Copy>(
+    scratch: &mut Vec<u8>,
+    values: &[T],
+    encode: fn(T) -> [u8; WORD_BYTES],
+) -> Result<(), ModelError> {
+    let bytes = values
+        .len()
+        .checked_mul(WORD_BYTES)
+        .ok_or_else(|| ModelError::Backend("input metadata size overflows".to_string()))?;
+    if scratch.capacity() < bytes {
+        let missing = bytes - scratch.capacity();
+        scratch.try_reserve_exact(missing).map_err(|_| {
+            ModelError::Backend("failed to allocate input upload scratch".to_string())
+        })?;
+    }
+    scratch.clear();
+    for &value in values {
+        scratch.extend_from_slice(&encode(value));
+    }
+    Ok(())
+}
+
+/// Encodes 32-bit word values into `scratch` and uploads them to `dst`.
+pub fn copy_words<T: Copy>(
+    scratch: &mut Vec<u8>,
+    ctx: &Context,
+    stream: &Stream,
+    values: &[T],
+    encode: fn(T) -> [u8; WORD_BYTES],
+    dst: &Buffer,
+) -> Result<(), ModelError> {
+    fill_words(scratch, values, encode)?;
+    if scratch.is_empty() {
+        return Ok(());
+    }
+    ctx.copy_h2d(stream, scratch, dst, 0).map_err(backend_error)
+}
+
 fn dense_view<'a>(
     buffer: &'a Buffer,
     dtype: u32,
