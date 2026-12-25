@@ -396,6 +396,7 @@ pub(super) fn load(
         elem_size,
     };
     let mode = options.dense;
+    let mlp_mode = options.mlp;
     let hidden = config.hidden_size;
     let taps = config.num_taps();
     let vocab = config.vocab_size;
@@ -460,7 +461,14 @@ pub(super) fn load(
 
     let mut layers = Vec::with_capacity(config.num_hidden_layers);
     for layer_index in 0..config.num_hidden_layers {
-        layers.push(load_layer(&loader, stream, config, mode, layer_index)?);
+        layers.push(load_layer(
+            &loader,
+            stream,
+            config,
+            mode,
+            mlp_mode,
+            layer_index,
+        )?);
     }
     Ok(DraftWeights {
         fc_taps,
@@ -478,6 +486,7 @@ fn load_layer(
     stream: &Stream,
     config: &DraftConfig,
     mode: DraftDenseQuant,
+    mlp_mode: DraftDenseQuant,
     layer_index: usize,
 ) -> Result<LayerWeights, DraftRuntimeError> {
     let ctx = loader.ctx;
@@ -555,12 +564,12 @@ fn load_layer(
         &format!("{prefix}.mlp.gate_up"),
         &[&gate_name, &up_name],
         &[2 * intermediate, hidden],
-        mode,
+        mlp_mode,
     )?;
     let down_proj = loader.load_matrix(
         &format!("{prefix}.mlp.down_proj.weight"),
         &[hidden, intermediate],
-        mode,
+        mlp_mode,
     )?;
     let mlp_conv = ConvWeights {
         kernel_projection: loader.load_matrix(

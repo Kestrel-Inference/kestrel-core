@@ -113,8 +113,9 @@ pub fn estimate_weight_bytes(
     let groups = to_u64(config.num_conv_groups(), "num_conv_groups")?;
     let conv_width = product(&[kernel, 2, groups], "dflash2 conv width")?;
     let mode = options.dense;
+    let mlp_mode = options.mlp;
 
-    let projection = |rows, cols: u64| {
+    let projection = |rows, cols: u64, mode: DraftDenseQuant| {
         if !config.nvfp4 {
             return prepared_matrix_bytes(rows, cols, mode);
         }
@@ -129,7 +130,7 @@ pub fn estimate_weight_bytes(
             "NVFP4 global",
         )
     };
-    let fc_tap_bytes = projection(hidden, hidden)?;
+    let fc_tap_bytes = projection(hidden, hidden, mode)?;
     let mut matrix_bytes = product(&[fc_tap_bytes, taps], "dflash2 fc bytes")?;
     matrix_bytes = checked_add(
         matrix_bytes,
@@ -144,13 +145,13 @@ pub fn estimate_weight_bytes(
     )?;
     let per_layer_matrix = checked_add_many(
         &[
-            projection(q_dim, hidden)?,
-            projection(kv_dim, hidden)?,
-            projection(kv_dim, hidden)?,
-            projection(hidden, q_dim)?,
+            projection(q_dim, hidden, mode)?,
+            projection(kv_dim, hidden, mode)?,
+            projection(kv_dim, hidden, mode)?,
+            projection(hidden, q_dim, mode)?,
             prepared_matrix_bytes(conv_width, hidden, mode)?,
-            projection(two_intermediate, hidden)?,
-            projection(hidden, intermediate)?,
+            projection(two_intermediate, hidden, mlp_mode)?,
+            projection(hidden, intermediate, mlp_mode)?,
             prepared_matrix_bytes(conv_width, hidden, mode)?,
         ],
         "dflash2 layer weight bytes",

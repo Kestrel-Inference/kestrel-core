@@ -48,6 +48,11 @@ impl DraftDenseQuant {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DraftLoadOptions {
     pub dense: DraftDenseQuant,
+    /// Storage policy for the inner feed-forward matrices
+    /// (`mlp.gate_up` and `mlp.down_proj`). The default keeps the wider W8
+    /// precision for attention and selector matrices while halving the
+    /// dominant MLP weight bytes.
+    pub mlp: DraftDenseQuant,
     /// Optional selector codebook storage override. `None` follows `dense`
     /// (legacy checkpoints map non-Native dense modes to W8 codebooks).
     pub codebook: Option<DraftDenseQuant>,
@@ -57,6 +62,7 @@ impl Default for DraftLoadOptions {
     fn default() -> Self {
         Self {
             dense: DraftDenseQuant::W8,
+            mlp: DraftDenseQuant::W4,
             codebook: None,
         }
     }
@@ -79,6 +85,7 @@ impl DraftLoadOptions {
     pub const fn new(dense: DraftDenseQuant) -> Self {
         Self {
             dense,
+            mlp: dense,
             codebook: None,
         }
     }
@@ -87,8 +94,15 @@ impl DraftLoadOptions {
     pub const fn with_codebook(self, codebook: DraftDenseQuant) -> Self {
         Self {
             dense: self.dense,
+            mlp: self.mlp,
             codebook: Some(codebook),
         }
+    }
+
+    /// Overrides the feed-forward MLP storage independently of dense
+    /// attention/codebook storage.
+    pub const fn with_mlp(self, mlp: DraftDenseQuant) -> Self {
+        Self { mlp, ..self }
     }
 
     /// Parses a `KESTREL_DFLASH2_DENSE_QUANT` value (`none`, `w8`, `w4`).
@@ -136,8 +150,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_is_w8_and_parser_accepts_documented_values() {
-        assert_eq!(DraftLoadOptions::default().dense, DraftDenseQuant::W8);
+    fn default_is_w8_attention_w4_mlp_and_parser_accepts_documented_values() {
+        let defaults = DraftLoadOptions::default();
+        assert_eq!(defaults.dense, DraftDenseQuant::W8);
+        assert_eq!(defaults.mlp, DraftDenseQuant::W4);
+        assert_eq!(
+            DraftLoadOptions::new(DraftDenseQuant::W8).mlp,
+            DraftDenseQuant::W8
+        );
         assert_eq!(
             DraftLoadOptions::parse_dense("none").expect("none"),
             DraftDenseQuant::Native
