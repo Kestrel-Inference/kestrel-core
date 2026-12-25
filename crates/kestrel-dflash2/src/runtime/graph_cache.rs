@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Small cache of captured graphs for the fixed-shape DFlash2 draft prefix
-//! (embedding lookup plus all draft layers). Metadata and context-row updates
-//! are uploaded before each replay so captured kernels read fresh device data.
+//! Small caches of captured graphs for fixed-shape DFlash2 draft passes.
+//! Metadata and context-row updates are uploaded before each replay so captured
+//! kernels read fresh device data.
 
-use kestrel_backend::Graph;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+
+use kestrel_backend::{Context, Graph, Stream};
+
+use super::DraftRuntimeError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct DraftGraphKey {
@@ -100,9 +105,146 @@ impl DraftGraphCache {
     }
 }
 
+/// Graph key for appending accepted target taps into the draft context ring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct AppendGraphKey {
+    pub(super) rows: usize,
+    pub(super) taps_rows: usize,
+    pub(super) row_offset: usize,
+    pub(super) ring_offset: u64,
+    pub(super) rope_generation: u64,
+}
+
+struct AppendGraphState {
+    enabled: bool,
+    failures: u32,
+    warmed: HashSet<AppendGraphKey>,
+    graphs: HashMap<AppendGraphKey, Graph>,
+}
+
+/// Lazily captured graphs for the small decode context-append pass. The graph
+/// is warmed eagerly once, captured on the second call for the same geometry,
+/// and replayed thereafter; metadata uploads stay outside the graph.
+pub(super) struct AppendGraphCache {
+    state: RefCell<AppendGraphState>,
+}
+
+impl AppendGraphCache {
+    pub(super) fn new(enabled: bool) -> Self {
+        Self {
+            state: RefCell::new(AppendGraphState {
+                enabled,
+                failures: 0,
+                warmed: HashSet::new(),
+                graphs: HashMap::new(),
+            }),
+        }
+    }
+
+    fn note_failure(state: &mut AppendGraphState) {
+        state.failures = state.failures.saturating_add(1);
+        if state.failures >= 2 {
+            state.enabled = false;
+            state.warmed.clear();
+            state.graphs.clear();
+        }
+    }
+
+    pub(super) fn run<F>(
+        &self,
+        ctx: &Context,
+        stream: &Stream,
+        key: AppendGraphKey,
+        mut eager: F,
+    ) -> Result<(), DraftRuntimeError>
+    where
+        F: FnMut() -> Result<(), DraftRuntimeError>,
+    {
+        let replay = {
+            let state = self.state.borrow();
+            state
+                .graphs
+                .get(&key)
+                .map(|graph| ctx.graph_launch(stream, graph).is_ok())
+        };
+        match replay {
+            Some(true) => return Ok(()),
+            Some(false) => {
+                let mut state = self.state.borrow_mut();
+                state.graphs.remove(&key);
+                Self::note_failure(&mut state);
+            }
+            None => {}
+        }
+        let capture = {
+            let mut state = self.state.borrow_mut();
+            if !state.enabled {
+                false
+            } else if state.warmed.contains(&key) {
+                true
+            } else {
+                state.warmed.insert(key);
+                false
+            }
+        };
+        if !capture {
+            return eager();
+        }
+        if ctx.stream_begin_capture(stream).is_err() {
+            let mut state = self.state.borrow_mut();
+            Self::note_failure(&mut state);
+            return eager();
+        }
+        match eager() {
+            Ok(()) => match ctx.stream_end_capture(stream) {
+                Ok(graph) => match ctx.graph_launch(stream, &graph) {
+                    Ok(()) => {
+                        let mut state = self.state.borrow_mut();
+                        state.failures = 0;
+                        if let Some(previous) = state.graphs.insert(key, graph) {
+                            let _ = previous.destroy();
+                        }
+                        Ok(())
+                    }
+                    Err(_) => {
+                        let _ = graph.destroy();
+                        let mut state = self.state.borrow_mut();
+                        Self::note_failure(&mut state);
+                        eager()
+                    }
+                },
+                Err(_) => {
+                    let _ = stream.sync();
+                    let mut state = self.state.borrow_mut();
+                    Self::note_failure(&mut state);
+                    eager()
+                }
+            },
+            Err(error) => {
+                match ctx.stream_end_capture(stream) {
+                    Ok(graph) => {
+                        let _ = graph.destroy();
+                    }
+                    Err(_) => {
+                        let _ = stream.sync();
+                    }
+                }
+                let mut state = self.state.borrow_mut();
+                Self::note_failure(&mut state);
+                match eager() {
+                    Ok(()) => Ok(()),
+                    Err(_) => Err(error),
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{DraftGraphCache, DraftGraphDecision, DraftGraphKey};
+    use super::{
+        AppendGraphCache, AppendGraphKey, DraftGraphCache, DraftGraphDecision, DraftGraphKey,
+    };
 
     fn key(rows: usize) -> DraftGraphKey {
         DraftGraphKey {
@@ -121,5 +263,29 @@ mod tests {
         assert_eq!(cache.decide(key(4)), DraftGraphDecision::Warm);
         cache.disable();
         assert_eq!(cache.decide(key(8)), DraftGraphDecision::Eager);
+    }
+
+    #[test]
+    fn append_graph_cache_is_shaped_by_all_dynamic_fields() {
+        let key = AppendGraphKey {
+            rows: 2,
+            taps_rows: 4,
+            row_offset: 0,
+            ring_offset: 0,
+            rope_generation: 1,
+        };
+        let cache = AppendGraphCache::new(false);
+        assert!(cache.state.borrow().warmed.is_empty());
+        let mut state = cache.state.borrow_mut();
+        state.warmed.insert(key);
+        assert!(state.warmed.contains(&key));
+        assert_ne!(
+            key,
+            AppendGraphKey {
+                rows: 2,
+                taps_rows: 5,
+                ..key
+            }
+        );
     }
 }

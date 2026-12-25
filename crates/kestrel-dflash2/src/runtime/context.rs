@@ -3,6 +3,7 @@
 use kestrel_backend::{Context, Stream};
 
 use super::common::{DraftPass, view_at};
+use super::graph_cache::AppendGraphKey;
 use super::{DraftRuntime, DraftRuntimeError as ModelError, DraftTaps, dflash_slot_error};
 
 impl DraftRuntime {
@@ -70,6 +71,7 @@ impl DraftRuntime {
         self.workspace
             .rope_cache
             .ensure(ctx, stream, config, end_position)?;
+        let rope_generation = self.workspace.rope_cache.generation();
         let ring_size = self.ring_size;
         let ring_offset = self.ring_offset(slot)?;
         let chunk_capacity = self.workspace.chunk_capacity;
@@ -77,6 +79,7 @@ impl DraftRuntime {
         while processed < rows {
             let count = (rows - processed).min(chunk_capacity);
             let chunk_start = start_position + processed;
+            let chunk_offset = row_offset + processed;
             self.workspace
                 .upload_context_metadata(ctx, stream, chunk_start, count, ring_size)?;
             let pass = DraftPass {
@@ -86,7 +89,19 @@ impl DraftRuntime {
                 rows: count as u64,
                 ring_offset,
             };
-            pass.append_chunk(taps, row_offset + processed)?;
+            if count <= 8 {
+                let key = AppendGraphKey {
+                    rows: count,
+                    taps_rows: taps.rows,
+                    row_offset: chunk_offset,
+                    ring_offset,
+                    rope_generation,
+                };
+                self.append_graphs
+                    .run(ctx, stream, key, || pass.append_chunk(taps, chunk_offset))?;
+            } else {
+                pass.append_chunk(taps, chunk_offset)?;
+            }
             processed += count;
         }
         self.context_ends[slot] = end_position;
