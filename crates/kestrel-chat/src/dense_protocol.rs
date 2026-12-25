@@ -72,7 +72,7 @@ impl DenseProtocol {
             architecture,
             vocab_size,
             context_length,
-            defaults: defaults_to_dto(&defaults),
+            defaults: GenerationDefaultsDto::from(&defaults),
             stop_token_ids,
             stop_strings: Vec::new(),
             capabilities,
@@ -219,15 +219,6 @@ fn collect_stop_token_ids(tokenizer: &TokenizerWrapper, template: &ChatTemplate)
         }
     }
     ids
-}
-
-fn defaults_to_dto(defaults: &GenerationDefaults) -> GenerationDefaultsDto {
-    GenerationDefaultsDto {
-        temperature: defaults.temperature,
-        top_p: defaults.top_p,
-        top_k: defaults.top_k,
-        min_p: defaults.min_p,
-    }
 }
 
 #[cfg(test)]

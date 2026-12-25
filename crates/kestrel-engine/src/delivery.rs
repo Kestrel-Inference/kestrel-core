@@ -1,10 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Shared token delivery timing for model package profile events.
+//! Shared token delivery timing and telemetry helpers for model package
+//! profile events.
 
 use std::time::Duration;
 
 use serde_json::{Value, json};
+
+use crate::types::SpecDecodeStats;
+
+/// Writes one JSON telemetry record to stderr.
+///
+/// A closed diagnostics stream must not panic.
+pub fn emit_event(record: &Value) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr().lock(), "{record}");
+}
+
+/// Per-request spec decode deltas between two cumulative snapshots.
+pub fn spec_delta(before: SpecDecodeStats, after: SpecDecodeStats) -> Value {
+    json!({
+        "rounds": after.draft_rounds.saturating_sub(before.draft_rounds),
+        "proposed": after.draft_proposed.saturating_sub(before.draft_proposed),
+        "accepted": after.draft_accepted.saturating_sub(before.draft_accepted),
+        "verified": after.verified_tokens.saturating_sub(before.verified_tokens),
+        "trimmed": after.trimmed_tokens.saturating_sub(before.trimmed_tokens),
+    })
+}
 
 /// Token delivery timestamps and callback overhead for one request.
 ///
@@ -87,7 +109,56 @@ mod tests {
 
     use serde_json::Value;
 
-    use super::TokenDelivery;
+    use super::{TokenDelivery, spec_delta};
+    use crate::types::SpecDecodeStats;
+
+    #[test]
+    fn spec_delta_uses_saturating_request_deltas() {
+        let previous = SpecDecodeStats {
+            draft_rounds: 4,
+            draft_proposed: 100,
+            draft_accepted: 28,
+            verified_tokens: 40,
+            delivered_tokens: 35,
+            trimmed_tokens: 3,
+        };
+        let current = SpecDecodeStats {
+            draft_rounds: 7,
+            draft_proposed: 112,
+            draft_accepted: 34,
+            verified_tokens: 46,
+            delivered_tokens: 41,
+            trimmed_tokens: 5,
+        };
+        let report = spec_delta(previous, current);
+        assert_eq!(report["rounds"], 3);
+        assert_eq!(report["proposed"], 12);
+        assert_eq!(report["accepted"], 6);
+        assert_eq!(report["verified"], 6);
+        assert_eq!(report["trimmed"], 2);
+
+        let regressed = spec_delta(current, previous);
+        assert_eq!(regressed["rounds"], 0);
+        assert_eq!(regressed["proposed"], 0);
+        assert_eq!(regressed["accepted"], 0);
+        assert_eq!(regressed["verified"], 0);
+        assert_eq!(regressed["trimmed"], 0);
+
+        let mixed = spec_delta(
+            SpecDecodeStats {
+                draft_rounds: 10,
+                draft_proposed: 5,
+                ..Default::default()
+            },
+            SpecDecodeStats {
+                draft_rounds: 8,
+                draft_proposed: 9,
+                ..Default::default()
+            },
+        );
+        assert_eq!(mixed["rounds"], 0);
+        assert_eq!(mixed["proposed"], 4);
+    }
 
     #[test]
     fn delivery_updates_start_with_first_token_and_exclude_ttft_from_decode() {

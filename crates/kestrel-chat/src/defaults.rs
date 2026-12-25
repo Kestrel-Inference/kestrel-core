@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use kestrel_model_protocol::GenerationDefaultsDto;
 use serde_json::Value;
 
 const GENERATION_CONFIG_FILE: &str = "generation_config.json";
@@ -30,15 +31,26 @@ fn sampling_value(raw: f64) -> Option<f32> {
 }
 
 impl GenerationDefaults {
-    pub fn load(model_dir: &Path) -> Self {
+    /// Loads defaults from `model_dir/generation_config.json`, returning
+    /// `fallback` when the file is absent, unreadable, invalid JSON, or not a
+    /// JSON object.
+    pub fn load_or(model_dir: &Path, fallback: Self) -> Self {
         let path = model_dir.join(GENERATION_CONFIG_FILE);
         let Ok(bytes) = std::fs::read(&path) else {
-            return Self::default();
+            return fallback;
         };
         let Ok(config) = serde_json::from_slice::<Value>(&bytes) else {
-            return Self::default();
+            return fallback;
         };
-        Self::from_json(&config)
+        if config.is_object() {
+            Self::from_json(&config)
+        } else {
+            fallback
+        }
+    }
+
+    pub fn load(model_dir: &Path) -> Self {
+        Self::load_or(model_dir, Self::default())
     }
 
     pub fn from_json(config: &Value) -> Self {
@@ -103,10 +115,74 @@ impl GenerationDefaults {
     }
 }
 
+impl From<&GenerationDefaults> for GenerationDefaultsDto {
+    fn from(defaults: &GenerationDefaults) -> Self {
+        Self {
+            temperature: defaults.temperature,
+            top_p: defaults.top_p,
+            top_k: defaults.top_k,
+            min_p: defaults.min_p,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::GenerationDefaults;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use kestrel_model_protocol::GenerationDefaultsDto;
     use serde_json::json;
+
+    use super::{GENERATION_CONFIG_FILE, GenerationDefaults};
+
+    static NEXT_DIR_ID: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new() -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0);
+            let id = NEXT_DIR_ID.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "kestrel-chat-defaults-test-{}-{nanos}-{id}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).expect("create temporary directory");
+            Self { path }
+        }
+
+        fn path(&self) -> &Path {
+            &self.path
+        }
+
+        fn write_config(&self, contents: &str) {
+            fs::write(self.path.join(GENERATION_CONFIG_FILE), contents)
+                .expect("write generation config");
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn fallback_defaults() -> GenerationDefaults {
+        GenerationDefaults {
+            temperature: Some(0.9),
+            top_p: Some(0.8),
+            top_k: Some(7),
+            min_p: Some(0.3),
+        }
+    }
 
     fn apply(
         defaults: &GenerationDefaults,
@@ -236,5 +312,84 @@ mod tests {
         );
         assert_eq!(temperature, Some(0.7));
         assert_eq!(min_p, Some(0.1));
+    }
+
+    #[test]
+    fn load_or_returns_fallback_when_config_is_missing_or_invalid() {
+        let directory = TempDir::new();
+        assert_eq!(
+            GenerationDefaults::load_or(directory.path(), fallback_defaults()),
+            fallback_defaults()
+        );
+
+        directory.write_config("{ not valid json");
+        assert_eq!(
+            GenerationDefaults::load_or(directory.path(), fallback_defaults()),
+            fallback_defaults()
+        );
+
+        for contents in ["[]", "null", "\"defaults\"", "42"] {
+            directory.write_config(contents);
+            assert_eq!(
+                GenerationDefaults::load_or(directory.path(), fallback_defaults()),
+                fallback_defaults()
+            );
+        }
+    }
+
+    #[test]
+    fn load_or_prefers_valid_object_config_over_fallback() {
+        let directory = TempDir::new();
+        directory.write_config(
+            r#"{
+                "temperature": 0.6,
+                "top_p": 0.95,
+                "top_k": 20,
+                "min_p": 0.05
+            }"#,
+        );
+        let loaded = GenerationDefaults::load_or(directory.path(), fallback_defaults());
+        assert_eq!(loaded.temperature, Some(0.6));
+        assert_eq!(loaded.top_p, Some(0.95));
+        assert_eq!(loaded.top_k, Some(20));
+        assert_eq!(loaded.min_p, Some(0.05));
+        assert_ne!(loaded, fallback_defaults());
+    }
+
+    #[test]
+    fn load_keeps_default_fallback_for_non_object_config() {
+        let directory = TempDir::new();
+        directory.write_config("[1, 2, 3]");
+        assert_eq!(
+            GenerationDefaults::load(directory.path()),
+            GenerationDefaults::default()
+        );
+    }
+
+    #[test]
+    fn converts_generation_defaults_to_protocol_dto() {
+        let defaults = GenerationDefaults {
+            temperature: Some(0.6),
+            top_p: Some(0.95),
+            top_k: Some(20),
+            min_p: Some(0.05),
+        };
+        let dto = GenerationDefaultsDto::from(&defaults);
+        assert_eq!(dto.temperature, Some(0.6));
+        assert_eq!(dto.top_p, Some(0.95));
+        assert_eq!(dto.top_k, Some(20));
+        assert_eq!(dto.min_p, Some(0.05));
+        assert_eq!(
+            dto,
+            GenerationDefaultsDto {
+                temperature: Some(0.6),
+                top_p: Some(0.95),
+                top_k: Some(20),
+                min_p: Some(0.05),
+            }
+        );
+
+        let empty = GenerationDefaultsDto::from(&GenerationDefaults::default());
+        assert_eq!(empty, GenerationDefaultsDto::default());
     }
 }
