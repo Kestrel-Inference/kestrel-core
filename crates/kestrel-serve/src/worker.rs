@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::SyncSender;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use kestrel_engine::{EngineConfig, GenerateOutput, GenerateRequest, LoadedEngine, StageBackend};
 use tokio::sync::{mpsc, oneshot};
@@ -17,6 +17,15 @@ pub(crate) type JobResult = Result<GenerateOutput, String>;
 pub(crate) type JobSender = mpsc::UnboundedSender<Job>;
 
 const RECENT_PROMPT_HISTORY_CAP: usize = 8;
+
+/// How long the worker waits for requests that arrive just after the head of a
+/// batch, so near-simultaneous requests (e.g. two client sessions) share one
+/// engine batch instead of being serialised behind it. The window closes as
+/// soon as the pending queue reaches the batch capacity (`max_batch` capped by
+/// `max_sequences`). It only runs when the worker was idle or when a batch
+/// finished with capacity left, so a lone request pays at most this delay
+/// before its batch starts (bounded single-request TTFT cost).
+const BATCH_COALESCE_WINDOW: Duration = Duration::from_millis(20);
 
 pub(crate) struct Job {
     pub(crate) request: GenerateRequest,
@@ -98,6 +107,7 @@ pub(crate) fn run(
     }
     let mut pending: VecDeque<PendingJob> = VecDeque::new();
     let mut recent_prompts: Vec<Vec<u32>> = Vec::new();
+    let batch_capacity = policy.max_batch.min(max_sequences).max(1);
     loop {
         if pending.is_empty() {
             let Some(job) = receiver.blocking_recv() else {
@@ -108,6 +118,15 @@ pub(crate) fn run(
         while let Ok(job) = receiver.try_recv() {
             pending.push_back(PendingJob::new(job));
         }
+        // Coalesce window: hold the batch briefly (until it is full or the
+        // window expires) so requests arriving together enter the same batch.
+        // A lone request waits at most `BATCH_COALESCE_WINDOW` here.
+        coalesce_batch(
+            &mut receiver,
+            &mut pending,
+            batch_capacity,
+            BATCH_COALESCE_WINDOW,
+        );
         metrics.set_scheduler_queue_depth(pending.len());
 
         let batch = policy.admit(
@@ -137,6 +156,40 @@ pub(crate) fn run(
         );
         update_expert_offload_metrics(&engine, &metrics);
         update_kv_tier_metrics(&engine, &metrics);
+    }
+}
+
+/// Holds the batch for up to `window` so requests arriving right after the
+/// first one join it, returning early when `pending` reaches `capacity`.
+///
+/// Cost model: a single request waits at most `window` (20 ms — a small
+/// fraction of the ~1 s prefill); a full batch pays nothing. Requests that
+/// arrive while a batch runs are drained at the top of the loop and still
+/// share their own batch.
+fn coalesce_batch(
+    receiver: &mut mpsc::UnboundedReceiver<Job>,
+    pending: &mut VecDeque<PendingJob>,
+    capacity: usize,
+    window: Duration,
+) {
+    if pending.len() >= capacity || window.is_zero() {
+        return;
+    }
+    let deadline = Instant::now() + window;
+    while pending.len() < capacity {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        match receiver.try_recv() {
+            Ok(job) => pending.push_back(PendingJob::new(job)),
+            Err(mpsc::error::TryRecvError::Empty) => {
+                if remaining.is_zero() {
+                    break;
+                }
+                std::thread::sleep(remaining.min(Duration::from_micros(100)));
+            }
+            Err(mpsc::error::TryRecvError::Disconnected) => break,
+        }
     }
 }
 
@@ -340,4 +393,71 @@ fn process_batch(
         let _ = reply.send(result);
     }
     requests.into_iter().map(|request| request.prompt).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BATCH_COALESCE_WINDOW, Job, PendingJob, coalesce_batch};
+    use std::collections::VecDeque;
+    use std::time::{Duration, Instant};
+    use tokio::sync::{mpsc, oneshot};
+
+    fn job() -> Job {
+        let (reply, _rx) = oneshot::channel();
+        Job {
+            request: kestrel_engine::GenerateRequest {
+                session_id: 0,
+                thinking_budget: None,
+                prompt: vec![1],
+                max_new_tokens: 1,
+                sampling: kestrel_engine::SamplingParams::greedy(),
+                stop_tokens: Vec::new(),
+                media: Vec::new(),
+            },
+            token_tx: None,
+            reply,
+            enqueued_at: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn coalesce_window_collects_a_request_arriving_just_after_the_first() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tx.send(job()).expect("send first job");
+        let mut pending: VecDeque<PendingJob> = VecDeque::new();
+        pending.push_back(PendingJob::new(rx.try_recv().expect("first job")));
+        let sender = tx.clone();
+        let late = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1));
+            let _ = sender.send(job());
+        });
+        let started = Instant::now();
+        coalesce_batch(&mut rx, &mut pending, 2, Duration::from_millis(50));
+        assert_eq!(pending.len(), 2, "late request must join the same batch");
+        assert!(
+            started.elapsed() < Duration::from_millis(50),
+            "window must close once the batch is full, waited {:?}",
+            started.elapsed()
+        );
+        late.join().expect("late sender thread");
+    }
+
+    #[test]
+    fn coalesce_window_is_bounded_for_a_lone_request() {
+        let (_tx, mut rx) = mpsc::unbounded_channel();
+        let mut pending: VecDeque<PendingJob> = VecDeque::new();
+        pending.push_back(PendingJob::new(job()));
+        let started = Instant::now();
+        coalesce_batch(&mut rx, &mut pending, 4, Duration::from_millis(10));
+        let waited = started.elapsed();
+        assert_eq!(pending.len(), 1);
+        assert!(waited >= Duration::from_millis(9), "waited {waited:?}");
+        assert!(waited < Duration::from_millis(120), "waited {waited:?}");
+    }
+
+    #[test]
+    fn default_window_stays_small_for_single_requests() {
+        assert!(BATCH_COALESCE_WINDOW >= Duration::from_millis(1));
+        assert!(BATCH_COALESCE_WINDOW <= Duration::from_millis(50));
+    }
 }
