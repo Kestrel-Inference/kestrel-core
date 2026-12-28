@@ -26,7 +26,6 @@ All repositories live under `github.com/Kestrel-Inference`:
 | `kestrel-backend-nvidia` | Native NVIDIA CUDA/C++ backend plugin (per-architecture builds: `sm_75`, `sm_86`, `sm_89`, ...) |
 | `kestrel-model-qwen4` | Qwen4/Qwen3.8-Exp model package |
 | `kestrel-model-qwen38` | Qwen3.8-Flash-Next model package |
-| `kestrel-model-qwen35` | Qwen3.5/3.8 dense hybrid model package |
 | `kestrel-model-glimmer` | Glimmer 1.5 model package |
 | `kestrel-model-mistral5` | Mistral 5 Nano model package |
 

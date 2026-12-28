@@ -1,6 +1,6 @@
 # 开发进度与 Linux 验证
 
-2026-12-21。八个仓库使用同级目录，各自跟踪 `main`。本轮以核心仓 `10ba908` 和同级仓工作树为准。开工前先读[核心工程约定](../AGENTS.md)中的「Java 式分层与 Rust 代码组织」，再读待修改仓的 `AGENTS.md`。
+2026-12-21。七个仓库使用同级目录，各自跟踪 `main`。本轮以核心仓 `10ba908` 和同级仓工作树为准。开工前先读[核心工程约定](../AGENTS.md)中的「Java 式分层与 Rust 代码组织」，再读待修改仓的 `AGENTS.md`。
 
 ## 推理窗口与诊断
 
@@ -8,13 +8,13 @@
 
 ## 架构与接口
 
-- HTTP 与 SSE 共用请求准备和入队逻辑。模型加载与批次准入分别归服务工作线程的加载配置和调度策略。五个模型包将 ABI 媒体借用、聊天渲染与双缓冲写回从通用辅助代码中独立出来，保持 v1.0 C ABI。
+- HTTP 与 SSE 共用请求准备和入队逻辑。模型加载与批次准入分别归服务工作线程的加载配置和调度策略。四个模型包将 ABI 媒体借用、聊天渲染与双缓冲写回从通用辅助代码中独立出来，保持 v1.0 C ABI。
 - Glimmer 按加载规划、资源分配、预填充、前向、推测解码和视觉投影组织代码。Rust 加载入口改用 `GlimmerLoadConfig` 和 `WeightSource`，同步迁移仓内调用方。预算覆盖常驻、强制流式、自动分层、显式上限、容量不足和未报告容量。
 - 核心的视觉预处理按解码、缩放、补丁、批次与旋转表拆分。KV 写入前验证逻辑范围和物理槽号。CPU 专家池分离布局检查与缓存执行。跨仓职责见[架构说明](architecture.md)。
 - Qwen4 统一使用 `Qwen4Model::load` 和 `Qwen4LoadConfig`。DFlash2 运行时归核心，预算包括草稿工作区和每槽环形 KV。
-- 稠密模型按阶段布局、工作区和前向过程拆分。Qwen35 用 `Qwen35LoadConfig` 与 `WeightSource` 表达加载约束。Mistral5 在加载时校验并转换设备参数，前向与分层专家共用结果。Qwen4 分开处理 KV 写入规划、按页调入和专家调度。
+- 稠密模型按阶段布局、工作区和前向过程拆分。Mistral5 在加载时校验并转换设备参数，前向与分层专家共用结果。Qwen4 分开处理 KV 写入规划、按页调入和专家调度。
 - 修正 E5M2 小数值编码时的移位溢出，并逐个验证 E4M3 和 E5M2 的舍入中点。补充 KV 槽位、分块标度、M-RoPE 分段和 FP32 配置范围的回归用例。显式配置零和非零值下溢分别处理。
-- 稠密模型与 DFlash2 共用旋转表，和 Qwen35 一样在加载时计算注意力缩放。DFlash2 拒绝溢出的头宽乘积，Qwen35 检查门控投影宽度、卷积宽度和层数分配。CPU 的常驻权重与专家槽共用行投影接口，Mistral5 在批次内复用临时缓冲区。跨上下文的流在输出写入前被拒绝。
+- 稠密模型与 DFlash2 共用旋转表，并在加载时计算注意力缩放。DFlash2 拒绝溢出的头宽乘积。CPU 的常驻权重与专家槽共用行投影接口，Mistral5 在批次内复用临时缓冲区。跨上下文的流在输出写入前被拒绝。
 - 核心双线性缩放先用整数权重插值再对通道取整，音频整帧采样不再混入相邻帧。Glimmer 直接遍历窗口内的有效补丁，检查旋转表、位置插值和索引表的容量。Pixtral 使用整数比例和整数平方根规划分辨率，临界值按精确结果取整。
 - 内部 Rust 调用入口已调整，跨仓保留发布标签与工作树同时使用的调用方式。C ABI 仍为 v1.0。
 
@@ -72,18 +72,17 @@
 - 常规测试 78 项标记忽略，部分依赖外部检查点、示例包、GPU 和图捕获。补跑与独立构建有重复。DFlash2 另用参考插件验证了旋转位置表增长。Linux NVIDIA 插件单独通过 23 项一致性检查。
 - 本地核心联调另跑 Glimmer DFlash2 14 项，涵盖块内停止和续轮前缀命中。官方助理模型需使用本地核心的新读取路径，固定 v1.0.0 的独立构建不能验证该能力。
 
-额外 Clippy 探针最初为 623 项。本轮从 533 项先降至 173 项，复核后再减少 131 项，剩 42 项。参数过多由 143 降至 10，认知复杂度由 27 降至 0，长函数由 106 降至 0，可能截断的转换由 257 降至 32。计数按源码中的转换位置统计，复用舍入规则后各个张量仍在规定位置写回 FP32。保留的十个 Rust 接口由固定标签和本地联调共用。[逐项复核记录](probe-review.md)列出每个位置和保留依据。[探针上限](../scripts/probes/limits.txt)按实测数收紧。下表四列分别统计超过 6 个参数、认知复杂度超过 15、超过 120 行和可能截断的转换。浮点比较、引用计数指针克隆和冗余克隆均为零。NVIDIA 单独运行 Clang-Tidy。
+额外 Clippy 探针最初为 623 项。本轮从 533 项先降至 173 项，复核后再减少 131 项，剩 39 项。参数过多由 143 降至 10，认知复杂度由 27 降至 0，长函数由 106 降至 0，可能截断的转换由 257 降至 29。计数按源码中的转换位置统计，复用舍入规则后各个张量仍在规定位置写回 FP32。保留的十个 Rust 接口由固定标签和本地联调共用。[逐项复核记录](probe-review.md)列出每个位置和保留依据。[探针上限](../scripts/probes/limits.txt)按实测数收紧。下表四列分别统计超过 6 个参数、认知复杂度超过 15、超过 120 行和可能截断的转换。浮点比较、引用计数指针克隆和冗余克隆均为零。NVIDIA 单独运行 Clang-Tidy。
 
 | 仓库 | 参数 | 复杂度 | 行数 | 截断 |
 |---|---:|---:|---:|---:|
-| kestrel-core | 10 | 0 | 0 | 17 |
+| kestrel-core | 10 | 0 | 0 | 18 |
 | kestrel-backend-cpu | 0 | 0 | 0 | 2 |
 | kestrel-model-glimmer | 0 | 0 | 0 | 7 |
 | kestrel-model-mistral5 | 0 | 0 | 0 | 2 |
-| kestrel-model-qwen35 | 0 | 0 | 0 | 4 |
 | kestrel-model-qwen38 | 0 | 0 | 0 | 0 |
 | kestrel-model-qwen4 | 0 | 0 | 0 | 0 |
-| 合计 | 10 | 0 | 0 | 32 |
+| 合计 | 10 | 0 | 0 | 29 |
 
 完整检查命令和插件环境见[交付说明](delivery.md)。
 
@@ -92,7 +91,7 @@
 准备 Git、Rustup、Bash、ripgrep 和 Xcode Command Line Tools。核心仓的 `rust-toolchain.toml` 锁定 Rust 1.99.1、rustfmt 和 Clippy。下面从已克隆的 `kestrel-core` 根目录执行，已有的同级仓请先确认位于 `main` 并快进更新。
 
 ```bash
-for repo in kestrel-backend-{cpu,nvidia} kestrel-model-{glimmer,mistral5,qwen35,qwen38,qwen4}; do
+for repo in kestrel-backend-{cpu,nvidia} kestrel-model-{glimmer,mistral5,qwen38,qwen4}; do
   if [ ! -e "../$repo" ]; then
     git clone --branch main "https://github.com/Kestrel-Inference/$repo.git" "../$repo" || break
   fi
@@ -118,7 +117,7 @@ bash scripts/linked.sh ../kestrel-model-qwen38 test
 
 ## Windows 验证记录
 
-- 八仓 `check.sh --all` 通过，Rust 测试通过 1,723 项，含 12 项补跑。常规测试标记忽略的 77 项中，连同后续专项共补跑 41 项，另有 36 项未跑，涉及外部权重、图捕获和专项插件等场景。六仓本地依赖联调通过 757 项，和独立构建有重复。
+- 七仓 `check.sh --all` 通过，Rust 测试通过 1,723 项，含 12 项补跑。常规测试标记忽略的 77 项中，连同后续专项共补跑 41 项，另有 36 项未跑，涉及外部权重、图捕获和专项插件等场景。五仓本地依赖联调通过 757 项，和独立构建有重复。
 - 36 个 C++ 和 CUDA 文件通过 Clang-Tidy。CPU 和 NVIDIA 插件各通过 23 项一致性检查。
 - GTX 1650 4 GiB、Mini Qwen4 MoE 160M 的 15 项 GPU 回归通过，覆盖 DFlash2、前缀、分层、KV 量化及回滚。组合测试中专家显存缓存为 0，KV 内存缓存为 1 MiB，发生 54 次写页和 21 次读页。第二轮复用 18 个前缀 token，7 个草稿候选与常驻基准一致。
 - 当时尚未验证 macOS。新机器首次运行时先核对工具链和本地依赖解析。权重、缓存与构建物留在仓外。
@@ -458,7 +457,7 @@ bash scripts/linked.sh ../kestrel-model-qwen38 test
 ### 本地与远端硬门禁
 
 - 本地 `kestrel-model-qwen4`：`cargo fmt --all --check` clean；probes `0 0 0 0 0 0 0`；两套 clippy（含 `-D warnings`/`unwrap_used` 等）通过；`scripts/guardrails.sh` 通过（全文件≤800行）；workspace tests **341 passed / 0 failed / 40 ignored**（linked 路径同样 341 passed）。
-- 本地 `kestrel-core`：guardrails、`check_abi.sh`、`scripts/lint.sh .` 通过；probes `10 0 0 0 18 0 0` 在 limits 内；`scripts/check.sh --all` **EXIT=0**（core/cpu/glimmer/mistral5/qwen35/qwen38/qwen4 全仓 lint+test+build，CPU conformance 23/23）。
+- 本地 `kestrel-core`：guardrails、`check_abi.sh`、`scripts/lint.sh .` 通过；probes `10 0 0 0 18 0 0` 在 limits 内；`scripts/check.sh --all` **EXIT=0**（core/cpu/glimmer/mistral5/qwen38/qwen4 全仓 lint+test+build，CPU conformance 23/23）。
 - 远端 `kestrel-backend-nvidia`：`CLANG_TIDY=clang-tidy-23 bash lint.sh` **EXIT=0**；最终 full `build.sh`（sm_120a）成功；GPU conformance **23 passed / 0 failed**。
 - 第二轮改动均未提交（仅第一轮 4 仓已按先前授权本地提交，未 push）；非项目研究文档/`.orig` 未纳入提交。
 

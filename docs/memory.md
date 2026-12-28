@@ -11,7 +11,7 @@
 | 加载 | [Qwen4 缓存规划](https://github.com/jesdga95/basalt/blob/386cf02cf7ce17528f81cfd29b584f56e5350847/src/models/qwen4exp/load/cache_size.cpp#L120-L193) 根据设备余量、预留、预填充和首轮开销求可用槽位 | 通用规划器核算常驻预算，Qwen4 按模型元数据估算状态、草稿、KV 和中转缓冲，再计算专家缓存上限。仍需测首次执行的真实峰值 |
 | 专家 | [分层管理](https://github.com/jesdga95/basalt/blob/386cf02cf7ce17528f81cfd29b584f56e5350847/src/core/expert_tier_ram.cpp#L476-L495) 按槽容量和预留求上限，[恢复流程](https://github.com/jesdga95/basalt/blob/386cf02cf7ce17528f81cfd29b584f56e5350847/src/core/expert_tier_plan.cpp#L63-L115) 在拷贝完成后发布位置 | Qwen4 用有界显存池、LRU、主机预取和 CPU 计算。专家槽位和 KV 中转缓冲按批次共享设备预算。未实现跨卡专家迁移 |
 | 文件 | [PLE 读取器](https://github.com/jesdga95/basalt/blob/386cf02cf7ce17528f81cfd29b584f56e5350847/src/ngram/ple_reader.cpp#L182-L218) 区分内存表与按需文件读取 | Qwen4 的 PLE 支持内存及按偏移读取。专家使用内存或 experts.qpack。稀疏注意力的 KV 可经 RAM 页缓存读写 kv-pages.bin |
-| 稠密层 | [Qwen3.5 规划](https://github.com/jesdga95/basalt/blob/386cf02cf7ce17528f81cfd29b584f56e5350847/src/models/qwen35/memory_plan.cpp) 按层划分多卡权重 | 通用稠密引擎可按解码层读取。Qwen35 和 Glimmer 可按层读取前馈矩阵，保留注意力、循环状态和 KV |
+| 稠密层 | [Glimmer 分层规划](https://github.com/jesdga95/basalt/blob/386cf02cf7ce17528f81cfd29b584f56e5350847/src/models/museglimmer/split.cpp) 按层划分多卡权重 | 通用稠密引擎可按解码层读取。Glimmer 可按层读取前馈矩阵，保留注意力、循环状态和 KV |
 
 ## 负责决策的层
 
@@ -26,7 +26,7 @@
 
 - 未设进程上限时，只执行显式的实例限制。设置了进程上限而省略实例申请时，该实例申请该项全部额度。多实例请分别指定份额。0 表示该项没有可用空间。
 - Qwen4 按实际专家打包布局、KV 页数和文件页缓存联合计算。显式文件路径优先。有 `tierStoreDir` 且主存不足时，依次尝试专家文件、KV 文件、两者落盘。无可行组合时在创建数据文件前失败。
-- Mistral5 将前缀缓存和内存专家包相加，指定 `expertStoreDir` 后把专家包计入 SSD。Glimmer 先扣除前缀缓存额度，再扣除需要放入主存的词嵌入，余额按整层保存 NVFP4 前馈矩阵和缩放数据。显式设置零时逐层读取检查点。没有进程和实例上限时，Glimmer 模型包使用 Linux 可用内存与 cgroup v2 各级剩余额度最小值的三分之一作为预算，无法估算时关闭自动缓存。Qwen35 按层读取已有检查点，不创建额外的持久后备。
+- Mistral5 将前缀缓存和内存专家包相加，指定 `expertStoreDir` 后把专家包计入 SSD。Glimmer 先扣除前缀缓存额度，再扣除需要放入主存的词嵌入，余额按整层保存 NVFP4 前馈矩阵和缩放数据。显式设置零时逐层读取检查点。没有进程和实例上限时，Glimmer 模型包使用 Linux 可用内存与 cgroup v2 各级剩余额度最小值的三分之一作为预算，无法估算时关闭自动缓存。
 - 配额覆盖上述活动数据的逻辑大小。模型原文件、转换临时缓冲、操作系统页缓存、文件系统开销、遗留文件和其他进程不计入。仍要保证目录可写和实际磁盘空间充足。实例销毁不会删除复用文件。旧模型包不认识预算选项会拒绝加载。
 
 以下为小模型的选项示例，目录由调用方为单个实例提供。大模型需要按实际几何设定额度。
@@ -42,7 +42,7 @@
 
 Qwen4 同时开启专家卸载和分层 KV，且初始槽位受显存约束时，将专家池和 KV 中转区的预算合并。每次前向用当前 token 数、选择宽度和查询分块计算中转需求，剩余部分按完整专家槽向下取整，遵守专家缓存显式上限。槽数变化时先同步设备，再回收中转区和旧池，清除槽映射，重新建池。切换有同步和重新上传成本。槽数未变时复用已有池。显式零槽保持 CPU 执行。
 
-通用稠密引擎按计算精度估算矩阵大小。全量常驻超限时，尝试每阶段仅保留一层权重，嵌入、输出、旋转位置表和各层 KV 另计。通过 `--model-option streamLayers=true` 强制验证此路径。Qwen35 和 Glimmer 用 `--model-option streamMlp=true` 强制逐层准备前馈矩阵。
+通用稠密引擎按计算精度估算矩阵大小。全量常驻超限时，尝试每阶段仅保留一层权重，嵌入、输出、旋转位置表和各层 KV 另计。通过 `--model-option streamLayers=true` 强制验证此路径。Glimmer 用 `--model-option streamMlp=true` 强制逐层准备前馈矩阵。
 
 Glimmer 默认从末层开始逐步减少常驻 MLP，直到满足显存预算。每次计算都保留最大流式层的临时占用、文本前向工作区、KV 与用户预留。当前两个后端把普通稠密矩阵展开到 FP32，规划按该宽度计入，NVFP4 矩阵保留原生布局。只要需要流式上传，就禁用依赖固定设备地址的解码图。
 

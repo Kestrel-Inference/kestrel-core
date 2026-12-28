@@ -77,9 +77,8 @@ for embeddings and logits. In `model/stage.rs`, `StageLayout` derives geometry
 from the validated batch. `StageBuffers` owns scratch storage. `StagePass`
 borrows that storage for projection, attention, feed-forward and final output.
 
-Glimmer and Qwen35 also make weight ownership explicit at load time.
-Glimmer checks image spans before projecting distinct images. Qwen35 plans
-recurrent state separately from full attention. Mistral5 validates checkpoint
+Glimmer also makes weight ownership explicit at load time. Glimmer checks
+image spans before projecting distinct images. Mistral5 validates checkpoint
 parameters before deriving FP32 kernel scalars. Its resident and cached expert
 paths use the same rounded values. Qwen4 validates the KV write layout before
 staging page updates. Its expert runtime owns slot selection, uploads and
@@ -103,10 +102,9 @@ the previous layer's table. The runtime uploads missing payloads before
 publishing the slot table and invalidates the cache on dispatch failure.
 
 The dense and draft loaders share the split-half rotary table in
-`kestrel-weights/src/rotary.rs`. Both loaders and Qwen35 compute the FP32
-attention scale when they load the model. DFlash2 validates the query width
-before multiplying dimensions. Qwen35 checks gated projection and convolution
-widths before memory planning. Its recurrent state stays separate from KV.
+`kestrel-weights/src/rotary.rs`. Both loaders compute the FP32 attention
+scale when they load the model. DFlash2 validates the query width
+before multiplying dimensions.
 
 Image decoders bound dimensions before bilinear interpolation. The core uses
 integer pixel-center weights and rounds only the final channel. Audio resampling
