@@ -466,3 +466,42 @@ bash scripts/linked.sh ../kestrel-model-qwen38 test
 - **Moehost25 round-pinned + preferred-hot 优先**：struct 解码 hash 精确但 decode_us/round +18us、conv 官方 -4.9%，不集成。
 - **Draft window 其它 scale**：0.4/0.55/min3 先前负；本轮 0.95 与1.00 conv 接近（206.72 vs206.69）但 prose 1.00 更高；1.45 conv 206.08/prose195.80 未超过1.0的 conv目标余量，保留1.00。
 - 先前负结果（AVX2 CPU fallback、HC 融合、proposal filter、小 batch prefill grouped MoE、draft W4/NVFP4、draft temp1.0 等）保持不变。
+
+## 2026-12-28 默认值：零 --model-option 的可用性（可用性线验收）
+
+同机 RTX 5060 Ti 16 GiB、Qwen4-35B-A3B-NVFP4、agent bench（`agent_bench.py`，chat+tools+SSE，max_tokens=128），
+`kestrel serve --plugin <nvidia plugin.json> --model-package … --model … --max-context 32768 --max-sequences 2`，
+**不传任何 `--model-option`**。
+
+### 已落地（提交 `kestrel-model-qwen4` 0c3beee、`kestrel-backend-nvidia` f8cf2a1）
+
+- **HF safetensors 默认策略**（`src/qwen4/options.rs`）：`dense=NVFP4`、`kv_quant=Int8`，专家仍走原生检测。
+  dense 权重 13.1 GiB → 3.4 GiB，专家槽 538 → 5660。
+- **`prefillChunkTokens` 默认 512 → 12288**（等于长 prefill 工作区阈值 `PREFILL_WORKSPACE_RESERVE_LONG_TOKENS`，
+  再大会触发 160 KiB/token 的预留把专家槽压回去）。17K prompt prefill 5.5K tok/s。
+- **默认关 vision**（与 Basalt pack `images=off` 对齐）：槽 5660 → 6766。
+- **默认 `vramUsablePercent=98`**；`vramReserveBytes` 仍 512 MiB。
+- **DFlash2 自动发现**：`<model_dir>/dflash2`、同位 `<model_dir>-Dflash2`、父/祖父目录下按
+  `architectures` 含 `DFlash2DraftModel` 且 `hidden_size` 匹配的 `*-Dflash2` 目录
+  （本机 `/home/milo/models/RadixArk/Qwen4-35B-A3B-Dflash2`）；`forceDflash2` 默认 true 使 offload 下也保留 draft。
+- **`build.sh` 自动探测**：compute_cap 12.0/12.1 选 `sm_120a`/`sm_121a`（此前自动探测选 `sm_120`，
+  把 `kernels_fp4.cu` 的 block-scaled NVFP4 MMA 编译为空实现，静默走便携路径）。
+
+### 同机对比（Basalt 先热身，同一 bench）
+
+| 配置 | prefill tok/s (995 / 2.5K / 6.7K / 17K) | decode tok/s | ITL p95 |
+|---|---|---|---|
+| 旧默认（无选项，历史留着） | 95 | 9.6 | 111 ms |
+| 新默认（无选项） | 853 / 1614 / 4334 / 5537 | 116 / 75 / 70 / 72 | 39–59 ms |
+| Basalt（`--model … --max-running 2 --max-context 32768 --kv int8`） | 1231 / 2627 / 5131 / 7692 | 192 / 270 / 203 / 242 | 16–21 ms |
+
+decode 差距分解：Kestrel 每轮 ~25–43 ms（含 verify 与 rollback），Basalt ~16–20 ms；
+且 Kestrel 每轮接受 ~2.3 tokens（接受率 24–80%），低于 Basalt 的 dl 2.4–4.7。
+
+### 待办（下一轮）
+
+- decode：rollback 重放、host 同步、专家 install 是主要开销；`profile=stages` 目前只有 prefill 阶段条目
+  （speculative 走 `forward_capture_rollback_into`，未挂 stage timer），先补 decode 阶段计时。
+- 默认 `vramReserveBytes` 仍 512 MiB（留 1 格）；`--vram-reserve-mb 0` 可多约 300 槽（6879），未实测评测收益。
+- `vramUsablePercent=98` + KV int8 会改变 greedy hash（沿用 `kvQuant=int8` 官方协议配置），
+  若质量门禁要求默认逐位一致需复核。
