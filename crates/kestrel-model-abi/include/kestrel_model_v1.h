@@ -417,6 +417,11 @@ typedef struct KestrelModelRequest {
  * sets finish_reason to KESTREL_MODEL_FINISH_LENGTH or
  * KESTREL_MODEL_FINISH_STOP_TOKEN. A capacity smaller than max_new_tokens or
  * invalid pointers return KESTREL_ERR_INVALID_ARG.
+ *
+ * reserved0 (offset 24, v1.0 additive field): number of prompt tokens served
+ * from a prefix cache for this request. Packages that do not track a prefix
+ * cache leave it 0; hosts that predate the field ignore it. The layout,
+ * struct size and ABI version are unchanged.
  */
 typedef struct KestrelModelOutput {
     uint32_t struct_size;

@@ -78,6 +78,7 @@ async fn chat_completion_image_data_url_forwards_media_to_engine() {
         Ok(GenerateOutput {
             tokens: vec![10],
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -229,6 +230,7 @@ async fn chat_completion_image_streaming_forwards_media() {
         Ok(GenerateOutput {
             tokens: vec![10],
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);

@@ -198,6 +198,8 @@ pub enum ModelFinishReason {
 pub struct ModelGenerateOutput {
     pub tokens: Vec<u32>,
     pub finish_reason: ModelFinishReason,
+    /// Prompt tokens served from the package's prefix cache (ABI output `reserved0`).
+    pub cached_prompt_tokens: usize,
 }
 
 pub struct ModelEngine {
@@ -356,11 +358,18 @@ impl ModelEngine {
                 )));
             }
             let finish_reason = decode_finish_reason(raw_output.finish_reason)?;
+            let cached_prompt_tokens = usize::try_from(raw_output.reserved0).map_err(|_| {
+                BackendError::abi(format!(
+                    "model output {index} cached token count {} is invalid",
+                    raw_output.reserved0
+                ))
+            })?;
             let mut tokens = std::mem::take(buffer);
             tokens.truncate(tokens_len);
             outputs.push(ModelGenerateOutput {
                 tokens,
                 finish_reason,
+                cached_prompt_tokens,
             });
         }
         Ok(outputs)

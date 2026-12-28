@@ -140,6 +140,7 @@ pub(crate) fn start_stream(
         tool_call_indices: Vec::new(),
         prompt_tokens,
         include_usage,
+        cached_prompt_tokens: 0,
         token_rx,
         reply_rx: Some(pending.reply),
         frames: VecDeque::new(),
@@ -168,6 +169,7 @@ struct StreamState {
     tool_call_indices: Vec<u32>,
     prompt_tokens: usize,
     include_usage: bool,
+    cached_prompt_tokens: usize,
     token_rx: mpsc::UnboundedReceiver<u32>,
     reply_rx: Option<oneshot::Receiver<JobResult>>,
     frames: VecDeque<String>,
@@ -286,13 +288,17 @@ impl StreamState {
             return;
         };
         match reply_rx.await {
-            Ok(Ok(output)) => self.finish_with_usage_tokens(output.tokens.len()),
+            Ok(Ok(output)) => {
+                self.cached_prompt_tokens = output.cached_prompt_tokens;
+                self.finish_with_usage_tokens(output.tokens.len());
+            }
             Ok(Err(message)) => self.abort_with_error(message),
             Err(_) => self.abort_with_error("engine worker stopped before replying".to_string()),
         }
     }
 
     fn finish_with_output(&mut self, output: &kestrel_engine::GenerateOutput) {
+        self.cached_prompt_tokens = output.cached_prompt_tokens;
         let final_output = match self.parser.push(&[], true) {
             Ok(final_output) => final_output,
             Err(error) => {
@@ -512,7 +518,11 @@ impl StreamState {
     }
 
     fn push_usage_frame(&mut self, completion_tokens: usize) -> Result<(), ApiError> {
-        let usage = build_usage(self.prompt_tokens, completion_tokens)?;
+        let usage = build_usage(
+            self.prompt_tokens,
+            completion_tokens,
+            self.cached_prompt_tokens,
+        )?;
         let frame = match self.kind {
             ParserMode::Completion => {
                 let chunk = CompletionStreamChunk {

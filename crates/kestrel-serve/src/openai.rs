@@ -316,6 +316,13 @@ pub(crate) struct Usage {
     /// Raw engine-generated token count, including a trailing stop token removed from text.
     pub completion_tokens: usize,
     pub total_tokens: usize,
+    pub prompt_tokens_details: PromptTokensDetails,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct PromptTokensDetails {
+    /// Prompt tokens served from the prefix cache for this request.
+    pub cached_tokens: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -423,6 +430,7 @@ pub(crate) fn validate_prompt(
 pub(crate) fn build_usage(
     prompt_tokens: usize,
     completion_tokens: usize,
+    cached_prompt_tokens: usize,
 ) -> Result<Usage, ApiError> {
     let total_tokens = prompt_tokens
         .checked_add(completion_tokens)
@@ -431,6 +439,9 @@ pub(crate) fn build_usage(
         prompt_tokens,
         completion_tokens,
         total_tokens,
+        prompt_tokens_details: PromptTokensDetails {
+            cached_tokens: cached_prompt_tokens.min(prompt_tokens),
+        },
     })
 }
 

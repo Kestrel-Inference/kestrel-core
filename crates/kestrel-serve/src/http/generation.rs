@@ -97,7 +97,11 @@ impl PreparedGeneration {
         } else {
             map_finish_reason(output.finish_reason)
         };
-        let usage = build_usage(prompt_tokens, completion_tokens)?;
+        let usage = build_usage(
+            prompt_tokens,
+            completion_tokens,
+            output.cached_prompt_tokens,
+        )?;
         Ok(ParsedGeneration {
             aggregated,
             finish_reason,

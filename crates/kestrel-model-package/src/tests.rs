@@ -17,7 +17,9 @@ use kestrel_model_protocol::{ModelProtocol, ProtocolError};
 
 use crate::engine::{EngineCreateParams, PackageEngine};
 use crate::plugin::{Package, PackageInfo, api, open_v1, query_v1, release};
-use crate::request::{options_bytes, parse_request, read_create_args, read_model_batch_args};
+use crate::request::{
+    options_bytes, parse_request, read_create_args, read_model_batch_args, write_output,
+};
 
 fn raw_request() -> KestrelModelRequest {
     let mut request = empty_model_request();
@@ -346,4 +348,24 @@ fn export_model_package_macro_exports_v1_entry_points() {
     assert_eq!(status, KESTREL_OK);
     assert_eq!(model_api, &MODEL_API as *const KestrelModelApi);
     assert_eq!(unsafe { release(plugin) }, KESTREL_OK);
+}
+
+#[test]
+fn write_output_publishes_cached_prompt_tokens_in_reserved0() {
+    use kestrel_engine::FinishReason;
+    use kestrel_model_abi::empty_model_output;
+    let mut buffer = [0u32; 4];
+    let mut raw = empty_model_output();
+    raw.tokens = buffer.as_mut_ptr();
+    raw.tokens_capacity = buffer.len() as u32;
+    let output = GenerateOutput {
+        tokens: vec![11, 12],
+        finish_reason: FinishReason::Length,
+        cached_prompt_tokens: 24,
+    };
+    // SAFETY: raw points to a writable output and buffer has capacity 4.
+    unsafe { write_output(&mut raw, &output, 4) }.expect("write output");
+    assert_eq!(raw.tokens_len, 2);
+    assert_eq!(raw.reserved0, 24);
+    assert_eq!(&buffer[..2], &[11, 12]);
 }

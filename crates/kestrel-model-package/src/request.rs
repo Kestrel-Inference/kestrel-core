@@ -193,5 +193,9 @@ pub(crate) unsafe fn write_output(
         FinishReason::Length => KESTREL_MODEL_FINISH_LENGTH,
         FinishReason::StopToken => KESTREL_MODEL_FINISH_STOP_TOKEN,
     };
+    let Ok(cached_prompt_tokens) = u32::try_from(output.cached_prompt_tokens) else {
+        return Err(KESTREL_ERR_INTERNAL);
+    };
+    raw_output.reserved0 = cached_prompt_tokens;
     Ok(())
 }

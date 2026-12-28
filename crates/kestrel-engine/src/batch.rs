@@ -53,6 +53,8 @@ pub struct BatchState {
     pub active: Vec<ActiveSequence>,
     pub generated: Vec<Vec<u32>>,
     pub finish_reasons: Vec<Option<FinishReason>>,
+    /// Per-request prompt tokens served from a prefix cache at registration.
+    pub cached_prompt_tokens: Vec<usize>,
     pub compute_dtype: u32,
     pub max_blocks_per_seq: usize,
 }
@@ -63,6 +65,7 @@ impl BatchState {
             active: Vec::new(),
             generated: vec![Vec::new(); request_count],
             finish_reasons: vec![None; request_count],
+            cached_prompt_tokens: vec![0; request_count],
             compute_dtype,
             max_blocks_per_seq,
         }
@@ -303,7 +306,7 @@ fn register_request(
     request_index: usize,
     request: &GenerateRequest,
     prefill: &mut PrefillInputs,
-) -> Result<ActiveSequence, EngineError> {
+) -> Result<(ActiveSequence, usize), EngineError> {
     let prompt_len = request.prompt.len();
     let prompt_i32 = prompt_to_i32(&request.prompt)?;
     let seq_id = checked_u64(request_index + 1, "sequence id")?;
@@ -330,25 +333,29 @@ fn register_request(
         pool.free_sequence(seq_id);
         return Err(error);
     }
-    Ok(ActiveSequence {
-        request_index,
-        seq_id,
-        kv_len: prompt_len,
-        kv_tokens: prompt_i32,
-        pending_token: None,
-        output: Vec::new(),
-        max_new_tokens: request.max_new_tokens,
-        sampling: request.sampling.clone(),
-        stop_tokens: request.stop_tokens.clone(),
-        thinking_budget: request.thinking_budget,
-        thinking_state: ThinkingState::new(request.thinking_budget),
-    })
+    Ok((
+        ActiveSequence {
+            request_index,
+            seq_id,
+            kv_len: prompt_len,
+            kv_tokens: prompt_i32,
+            pending_token: None,
+            output: Vec::new(),
+            max_new_tokens: request.max_new_tokens,
+            sampling: request.sampling.clone(),
+            stop_tokens: request.stop_tokens.clone(),
+            thinking_budget: request.thinking_budget,
+            thinking_state: ThinkingState::new(request.thinking_budget),
+        },
+        prefix.cached_tokens,
+    ))
 }
 
 pub fn register_active_requests(
     pool: &mut PagedKvPool,
     requests: &[GenerateRequest],
     finish_reasons: &mut [Option<FinishReason>],
+    cached_prompt_tokens: &mut [usize],
 ) -> Result<(Vec<ActiveSequence>, PrefillInputs), EngineError> {
     let mut active = Vec::new();
     let mut prefill = PrefillInputs::default();
@@ -358,7 +365,12 @@ pub fn register_active_requests(
             continue;
         }
         match register_request(pool, request_index, request, &mut prefill) {
-            Ok(sequence) => active.push(sequence),
+            Ok((sequence, cached)) => {
+                if let Some(slot) = cached_prompt_tokens.get_mut(request_index) {
+                    *slot = cached;
+                }
+                active.push(sequence);
+            }
             Err(error) => {
                 for sequence in &active {
                     pool.free_sequence(sequence.seq_id);
@@ -389,7 +401,7 @@ fn register_request_multi(
     request_index: usize,
     request: &GenerateRequest,
     prefill: &mut MultiStagePrefill,
-) -> Result<ActiveSequence, EngineError> {
+) -> Result<(ActiveSequence, usize), EngineError> {
     let prompt_len = request.prompt.len();
     let prompt_i32 = prompt_to_i32(&request.prompt)?;
     let seq_id = checked_u64(request_index + 1, "sequence id")?;
@@ -436,25 +448,29 @@ fn register_request_multi(
         free_sequence_from_all(pools, seq_id);
         return Err(error);
     }
-    Ok(ActiveSequence {
-        request_index,
-        seq_id,
-        kv_len: prompt_len,
-        kv_tokens: prompt_i32,
-        pending_token: None,
-        output: Vec::new(),
-        max_new_tokens: request.max_new_tokens,
-        sampling: request.sampling.clone(),
-        stop_tokens: request.stop_tokens.clone(),
-        thinking_budget: request.thinking_budget,
-        thinking_state: ThinkingState::new(request.thinking_budget),
-    })
+    Ok((
+        ActiveSequence {
+            request_index,
+            seq_id,
+            kv_len: prompt_len,
+            kv_tokens: prompt_i32,
+            pending_token: None,
+            output: Vec::new(),
+            max_new_tokens: request.max_new_tokens,
+            sampling: request.sampling.clone(),
+            stop_tokens: request.stop_tokens.clone(),
+            thinking_budget: request.thinking_budget,
+            thinking_state: ThinkingState::new(request.thinking_budget),
+        },
+        cached_tokens,
+    ))
 }
 
 pub fn register_active_requests_multi(
     pools: &mut [&mut PagedKvPool],
     requests: &[GenerateRequest],
     finish_reasons: &mut [Option<FinishReason>],
+    cached_prompt_tokens: &mut [usize],
 ) -> Result<(Vec<ActiveSequence>, MultiStagePrefill), EngineError> {
     if pools.is_empty() {
         return Err(EngineError::InvalidArgument(
@@ -469,7 +485,12 @@ pub fn register_active_requests_multi(
             continue;
         }
         match register_request_multi(pools, request_index, request, &mut prefill) {
-            Ok(sequence) => active.push(sequence),
+            Ok((sequence, cached)) => {
+                if let Some(slot) = cached_prompt_tokens.get_mut(request_index) {
+                    *slot = cached;
+                }
+                active.push(sequence);
+            }
             Err(error) => {
                 free_active_sequences(pools, &active);
                 return Err(error);
@@ -550,8 +571,10 @@ pub fn build_block_table_into(
 pub fn assemble_outputs(
     finish_reasons: Vec<Option<FinishReason>>,
     generated: Vec<Vec<u32>>,
+    cached_prompt_tokens: Vec<usize>,
 ) -> Result<Vec<GenerateOutput>, EngineError> {
     let mut outputs = Vec::with_capacity(finish_reasons.len());
+    let mut cached = cached_prompt_tokens.into_iter();
     for (index, (reason, tokens)) in finish_reasons.into_iter().zip(generated).enumerate() {
         let reason = reason.ok_or_else(|| {
             EngineError::Backend(format!("request {index} completed without a finish reason"))
@@ -559,6 +582,7 @@ pub fn assemble_outputs(
         outputs.push(GenerateOutput {
             tokens,
             finish_reason: reason,
+            cached_prompt_tokens: cached.next().unwrap_or(0),
         });
     }
     Ok(outputs)

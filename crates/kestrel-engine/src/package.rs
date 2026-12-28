@@ -275,6 +275,7 @@ fn convert_outputs(
                 ModelFinishReason::Length => FinishReason::Length,
                 ModelFinishReason::StopToken => FinishReason::StopToken,
             },
+            cached_prompt_tokens: output.cached_prompt_tokens,
         })
         .collect())
 }

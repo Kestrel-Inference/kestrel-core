@@ -30,7 +30,8 @@ fn assert_usage_frame(
         json!({
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
-            "total_tokens": prompt_tokens + completion_tokens
+            "total_tokens": prompt_tokens + completion_tokens,
+            "prompt_tokens_details": {"cached_tokens": 0}
         })
     );
 }
@@ -61,6 +62,7 @@ async fn completion_stream_include_usage_emits_usage_chunk_before_done() {
         Ok(GenerateOutput {
             tokens: tokens.to_vec(),
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -104,6 +106,7 @@ async fn chat_stream_include_usage_emits_usage_chunk_before_done() {
         Ok(GenerateOutput {
             tokens: tokens.to_vec(),
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -162,6 +165,7 @@ async fn stream_options_include_usage_false_omits_usage_chunk() {
         Ok(GenerateOutput {
             tokens: tokens.to_vec(),
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -210,6 +214,7 @@ async fn user_stop_stream_include_usage_reports_stop_reason_and_raw_completion_t
         Ok(GenerateOutput {
             tokens: vec![HELLO_ID, WORLD_ID],
             finish_reason: FinishReason::Length,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -255,6 +260,7 @@ async fn unary_and_streaming_stop_truncation_share_text_finish_and_usage_semanti
         Ok(GenerateOutput {
             tokens: tokens.to_vec(),
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -270,7 +276,12 @@ async fn unary_and_streaming_stop_truncation_share_text_finish_and_usage_semanti
     assert_eq!(unary["choices"][0]["finish_reason"], "stop");
     assert_eq!(
         unary["usage"],
-        json!({"prompt_tokens": 1, "completion_tokens": 3, "total_tokens": 4})
+        json!({
+            "prompt_tokens": 1,
+            "completion_tokens": 3,
+            "total_tokens": 4,
+            "prompt_tokens_details": {"cached_tokens": 0}
+        })
     );
 
     let mut stream_payload = payload;
@@ -304,6 +315,7 @@ async fn completion_stream_zero_tokens_include_usage_emits_zero_completion_token
         Ok(GenerateOutput {
             tokens: Vec::new(),
             finish_reason: FinishReason::Length,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -374,4 +386,47 @@ async fn streaming_error_with_include_usage_emits_error_without_usage_chunk() {
         })
     );
     assert!(frames[1].get("usage").is_none());
+}
+
+#[tokio::test]
+async fn streaming_usage_reports_prefix_cached_prompt_tokens() {
+    let directory = test_model_dir();
+    let (state, receiver) = test_state(&directory, 64);
+    let _worker = spawn_fake_streaming_worker(receiver, |_request, token_tx| {
+        let sender = token_tx.expect("streaming job must carry a token channel");
+        let tokens = [HELLO_ID, WORLD_ID, EOS_TOKEN_ID];
+        for token in tokens {
+            sender.send(token).expect("send token");
+        }
+        Ok(GenerateOutput {
+            tokens: tokens.to_vec(),
+            finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 4,
+        })
+    });
+    let router = build_router_with_state(state);
+    let (status, headers, body) = send_stream(
+        &router,
+        post_json(
+            "/v1/chat/completions",
+            &json!({
+                "messages": [{"role": "user", "content": "hello"}],
+                "max_tokens": 8,
+                "stream": true,
+                "stream_options": {"include_usage": true}
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_sse_headers(&headers);
+    let (frames, done) = parse_sse(&body);
+    assert!(done);
+    let usage = &frames.last().expect("usage frame")["usage"];
+    let prompt_tokens = usage["prompt_tokens"].as_u64().expect("prompt tokens");
+    assert_eq!(usage["prompt_tokens_details"], json!({"cached_tokens": 4}));
+    assert!(
+        prompt_tokens >= 4,
+        "cached tokens cannot exceed prompt: {usage}"
+    );
 }

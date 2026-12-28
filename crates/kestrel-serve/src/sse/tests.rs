@@ -122,6 +122,7 @@ async fn completion_stream_emits_text_chunks_final_chunk_and_done() {
         Ok(GenerateOutput {
             tokens: vec![HELLO_ID, WORLD_ID, EOS_TOKEN_ID],
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -198,6 +199,7 @@ async fn chat_stream_emits_role_content_and_final_chunks() {
         Ok(GenerateOutput {
             tokens: vec![HELLO_ID, WORLD_ID, EOS_TOKEN_ID],
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -273,6 +275,7 @@ async fn completion_stream_truncates_at_user_stop_string() {
         Ok(GenerateOutput {
             tokens: vec![HELLO_ID, WORLD_ID],
             finish_reason: FinishReason::Length,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -354,6 +357,7 @@ async fn completion_stream_zero_tokens_emits_length_final_chunk() {
         Ok(GenerateOutput {
             tokens: Vec::new(),
             finish_reason: FinishReason::Length,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);

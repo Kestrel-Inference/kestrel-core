@@ -292,8 +292,12 @@ impl Engine {
             let stage = self.stages.first_mut().ok_or_else(|| {
                 EngineError::Unsupported("execution plan has no stages".to_string())
             })?;
-            let (active, prefill) =
-                register_active_requests(&mut stage.pool, requests, &mut state.finish_reasons)?;
+            let (active, prefill) = register_active_requests(
+                &mut stage.pool,
+                requests,
+                &mut state.finish_reasons,
+                &mut state.cached_prompt_tokens,
+            )?;
             state.active = active;
             if !state.active.is_empty() {
                 let result = self
@@ -311,7 +315,12 @@ impl Engine {
                     .iter_mut()
                     .map(|stage| &mut stage.pool)
                     .collect();
-                register_active_requests_multi(&mut pool_refs, requests, &mut state.finish_reasons)
+                register_active_requests_multi(
+                    &mut pool_refs,
+                    requests,
+                    &mut state.finish_reasons,
+                    &mut state.cached_prompt_tokens,
+                )
             };
             let (active, prefill) = registration?;
             state.active = active;
@@ -325,7 +334,11 @@ impl Engine {
                 }
             }
         }
-        assemble_outputs(state.finish_reasons, state.generated)
+        assemble_outputs(
+            state.finish_reasons,
+            state.generated,
+            state.cached_prompt_tokens,
+        )
     }
 
     fn run_prefill_single<F>(

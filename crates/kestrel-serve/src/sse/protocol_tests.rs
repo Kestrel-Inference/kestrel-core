@@ -59,6 +59,7 @@ async fn chat_stream_emits_protocol_tool_call_frames_exactly() {
         Ok(GenerateOutput {
             tokens: vec![51],
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -132,7 +133,12 @@ async fn chat_stream_emits_protocol_tool_call_frames_exactly() {
     assert_eq!(frames[4]["choices"], json!([]));
     assert_eq!(
         frames[4]["usage"],
-        json!({"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2})
+        json!({
+            "prompt_tokens": 1,
+            "completion_tokens": 1,
+            "total_tokens": 2,
+            "prompt_tokens_details": {"cached_tokens": 0}
+        })
     );
 }
 
@@ -177,6 +183,7 @@ async fn chat_stream_emits_incremental_tool_call_argument_frames() {
         Ok(GenerateOutput {
             tokens: vec![52, 53, 54],
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -286,6 +293,7 @@ async fn reasoning_content_and_content_agree_between_unary_and_stream() {
         Ok(GenerateOutput {
             tokens: worker_tokens.clone(),
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -352,6 +360,7 @@ async fn chat_stream_emits_protocol_error_frame_and_aborts_without_usage() {
         Ok(GenerateOutput {
             tokens: vec![70],
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -414,6 +423,7 @@ async fn chat_stream_forwards_thinking_budget_and_parser_options() {
         Ok(GenerateOutput {
             tokens: vec![80],
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -481,6 +491,7 @@ async fn chat_stream_truncates_at_protocol_stop_and_emits_final_stop_frame() {
         Ok(GenerateOutput {
             tokens: vec![90, 91],
             finish_reason: FinishReason::Length,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -532,6 +543,7 @@ async fn parser_final_flush_events_are_emitted_in_unary_and_stream() {
         Ok(GenerateOutput {
             tokens: vec![100],
             finish_reason: FinishReason::Length,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);

@@ -284,11 +284,25 @@ pub enum FinishReason {
     StopToken,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct GenerateOutput {
     pub tokens: Vec<u32>,
     pub finish_reason: FinishReason,
+    /// Prompt tokens served from the prefix cache for this request
+    /// (0 when the request had no prefix hit or the engine has no prefix cache).
+    pub cached_prompt_tokens: usize,
 }
+
+impl PartialEq for GenerateOutput {
+    /// Output parity is about the generated tokens and finish reason. The
+    /// cached-prompt telemetry differs between cold and prefix-cached runs, so
+    /// it is intentionally excluded from equality.
+    fn eq(&self, other: &Self) -> bool {
+        self.tokens == other.tokens && self.finish_reason == other.finish_reason
+    }
+}
+
+impl Eq for GenerateOutput {}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SpecDecodeStats {

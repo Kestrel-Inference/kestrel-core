@@ -53,6 +53,7 @@ async fn chat_render_receives_raw_protocol_map_and_tokens_flow_to_engine() {
             let _ = job.reply.send(Ok(GenerateOutput {
                 tokens: vec![10],
                 finish_reason: FinishReason::StopToken,
+                cached_prompt_tokens: 0,
             }));
         }
     });
@@ -135,6 +136,7 @@ async fn chat_completion_emits_reasoning_and_schema_typed_tool_calls() {
         Ok(GenerateOutput {
             tokens: vec![31],
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -169,7 +171,12 @@ async fn chat_completion_emits_reasoning_and_schema_typed_tool_calls() {
     assert_eq!(body["choices"][0]["finish_reason"], "tool_calls");
     assert_eq!(
         body["usage"],
-        json!({"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2})
+        json!({
+            "prompt_tokens": 1,
+            "completion_tokens": 1,
+            "total_tokens": 2,
+            "prompt_tokens_details": {"cached_tokens": 0}
+        })
     );
 }
 
@@ -207,6 +214,7 @@ async fn chat_render_metadata_is_merged_into_engine_and_parser_options() {
         Ok(GenerateOutput {
             tokens: vec![21],
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -345,6 +353,7 @@ async fn chat_thinking_budget_is_ignored_when_render_closed_thinking() {
         Ok(GenerateOutput {
             tokens: vec![21],
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -396,6 +405,7 @@ async fn parser_and_tokenize_errors_map_to_expected_http_statuses() {
         Ok(GenerateOutput {
             tokens: vec![1],
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -414,6 +424,7 @@ async fn parser_and_tokenize_errors_map_to_expected_http_statuses() {
         Ok(GenerateOutput {
             tokens: vec![1],
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -477,6 +488,7 @@ async fn completion_tokenizes_text_and_forwards_merged_stop_options() {
         Ok(GenerateOutput {
             tokens: vec![9],
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -493,7 +505,12 @@ async fn completion_tokenizes_text_and_forwards_merged_stop_options() {
     assert_eq!(body["choices"][0]["finish_reason"], "stop");
     assert_eq!(
         body["usage"],
-        json!({"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3})
+        json!({
+            "prompt_tokens": 2,
+            "completion_tokens": 1,
+            "total_tokens": 3,
+            "prompt_tokens_details": {"cached_tokens": 0}
+        })
     );
     let requests = requests.lock().expect("lock captured requests");
     assert_eq!(requests[0].prompt, vec![9, 10]);
@@ -570,6 +587,7 @@ async fn stop_on_token_truncates_unary_and_sets_stop_finish_reason() {
         Ok(GenerateOutput {
             tokens: vec![41, 42],
             finish_reason: FinishReason::Length,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -607,6 +625,7 @@ async fn fake_protocol_defaults_apply_to_completion_sampling() {
         Ok(GenerateOutput {
             tokens: vec![1],
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);

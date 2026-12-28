@@ -106,10 +106,17 @@ fn register_active_requests_builds_prefill_inputs() {
     let mut pool = PagedKvPool::new(16, 4, false);
     let requests = [request(vec![1, 2, 3], 2), request(vec![4, 5], 0)];
     let mut finish_reasons = vec![None; requests.len()];
-    let (active, prefill) = register_active_requests(&mut pool, &requests, &mut finish_reasons)
-        .expect("register requests");
+    let mut cached_prompt_tokens = vec![0; requests.len()];
+    let (active, prefill) = register_active_requests(
+        &mut pool,
+        &requests,
+        &mut finish_reasons,
+        &mut cached_prompt_tokens,
+    )
+    .expect("register requests");
     assert_eq!(active.len(), 1);
     assert_eq!(finish_reasons, vec![None, Some(FinishReason::Length)]);
+    assert_eq!(cached_prompt_tokens, vec![0, 0]);
     assert_eq!(prefill.token_ids, vec![1, 2, 3]);
     assert_eq!(prefill.positions, vec![0, 1, 2]);
     assert_eq!(prefill.slot_mapping, vec![0, 1, 2]);
@@ -184,9 +191,16 @@ fn register_active_requests_reuses_committed_prefix() {
 
     let requests = [request(vec![1, 2, 3, 4, 5, 6], 1)];
     let mut finish_reasons = vec![None; requests.len()];
-    let (active, prefill) = register_active_requests(&mut pool, &requests, &mut finish_reasons)
-        .expect("register cached-prefix request");
+    let mut cached_prompt_tokens = vec![0; requests.len()];
+    let (active, prefill) = register_active_requests(
+        &mut pool,
+        &requests,
+        &mut finish_reasons,
+        &mut cached_prompt_tokens,
+    )
+    .expect("register cached-prefix request");
     assert_eq!(active.len(), 1);
+    assert_eq!(cached_prompt_tokens, vec![4]);
     assert_eq!(active[0].kv_tokens, vec![1, 2, 3, 4, 5, 6]);
     assert_eq!(prefill.token_ids, vec![5, 6]);
     assert_eq!(prefill.positions, vec![4, 5]);
@@ -205,7 +219,13 @@ fn register_active_requests_frees_sequences_on_error() {
         request(vec![6, 7, 8, 9, 10], 1),
     ];
     let mut finish_reasons = vec![None; requests.len()];
-    let result = register_active_requests(&mut pool, &requests, &mut finish_reasons);
+    let mut cached_prompt_tokens = vec![0; requests.len()];
+    let result = register_active_requests(
+        &mut pool,
+        &requests,
+        &mut finish_reasons,
+        &mut cached_prompt_tokens,
+    );
     let error = match result {
         Err(error) => error,
         Ok(_) => panic!("second request exceeds block capacity"),

@@ -737,3 +737,41 @@ fn default_request_has_zero_session_and_no_thinking_budget() {
     assert_eq!(default.thinking_budget, None);
     assert_eq!(default.min_p, 0.0);
 }
+
+unsafe extern "C" fn reserved0_generate(
+    _engine: *mut KestrelModelEngine,
+    args: *const KestrelModelBatchArgs,
+) -> KestrelStatus {
+    if args.is_null() {
+        return KESTREL_ERR_INVALID_ARG;
+    }
+    // SAFETY: host passes valid arrays for the call.
+    let args = unsafe { &*args };
+    if args.num_requests == 0 || args.outputs.is_null() {
+        return KESTREL_OK;
+    }
+    // SAFETY: outputs contains num_requests writable entries.
+    let outputs =
+        unsafe { std::slice::from_raw_parts_mut(args.outputs, args.num_requests as usize) };
+    for (index, output) in outputs.iter_mut().enumerate() {
+        output.tokens_len = 0;
+        output.finish_reason = KESTREL_MODEL_FINISH_LENGTH;
+        output.reserved0 = 7 + index as u32;
+    }
+    KESTREL_OK
+}
+
+#[test]
+fn generate_maps_output_reserved0_to_cached_prompt_tokens() {
+    let mut api = KestrelModelApi::new();
+    api.engine_generate = Some(reserved0_generate);
+    let mut engine = make_engine(api);
+    let outputs = engine
+        .generate(&[
+            request(vec![1], 1, Vec::new()),
+            request(vec![2], 1, Vec::new()),
+        ])
+        .expect("generate");
+    assert_eq!(outputs[0].cached_prompt_tokens, 7);
+    assert_eq!(outputs[1].cached_prompt_tokens, 8);
+}

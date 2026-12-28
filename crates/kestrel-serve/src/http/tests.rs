@@ -153,6 +153,7 @@ async fn completion_text_prompt_round_trips_through_fake_worker() {
         Ok(GenerateOutput {
             tokens: vec![WORLD_ID, EOS_TOKEN_ID],
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -178,7 +179,7 @@ async fn completion_text_prompt_round_trips_through_fake_worker() {
     );
     assert_eq!(
         body["usage"],
-        json!({"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3})
+        json!({"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3, "prompt_tokens_details": {"cached_tokens": 0}})
     );
 
     let requests = captured.lock().expect("lock captured requests");
@@ -207,6 +208,7 @@ async fn completion_token_prompt_applies_options_and_stop_string() {
         Ok(GenerateOutput {
             tokens: vec![HELLO_ID, WORLD_ID],
             finish_reason: FinishReason::Length,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -234,7 +236,7 @@ async fn completion_token_prompt_applies_options_and_stop_string() {
     assert_eq!(body["choices"][0]["finish_reason"], "stop");
     assert_eq!(
         body["usage"],
-        json!({"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3})
+        json!({"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3, "prompt_tokens_details": {"cached_tokens": 0}})
     );
 
     let requests = captured.lock().expect("lock captured requests");
@@ -260,6 +262,7 @@ async fn zero_max_tokens_returns_empty_text_with_length_finish() {
         Ok(GenerateOutput {
             tokens: Vec::new(),
             finish_reason: FinishReason::Length,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -277,7 +280,7 @@ async fn zero_max_tokens_returns_empty_text_with_length_finish() {
     assert_eq!(body["choices"][0]["finish_reason"], "length");
     assert_eq!(
         body["usage"],
-        json!({"prompt_tokens": 1, "completion_tokens": 0, "total_tokens": 1})
+        json!({"prompt_tokens": 1, "completion_tokens": 0, "total_tokens": 1, "prompt_tokens_details": {"cached_tokens": 0}})
     );
 }
 
@@ -295,6 +298,7 @@ async fn chat_completion_renders_chatml_and_formats_response() {
         Ok(GenerateOutput {
             tokens: vec![HELLO_ID, WORLD_ID, EOS_TOKEN_ID],
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -342,11 +346,8 @@ async fn chat_completion_renders_chatml_and_formats_response() {
     assert_eq!(requests[0].max_new_tokens, 8);
     assert_eq!(
         body["usage"],
-        json!({
-            "prompt_tokens": expected_ids.len(),
-            "completion_tokens": 3,
-            "total_tokens": expected_ids.len() + 3
-        })
+        json!({"prompt_tokens": expected_ids.len(), "completion_tokens": 3,
+        "total_tokens": expected_ids.len() + 3, "prompt_tokens_details": {"cached_tokens": 0}})
     );
 }
 
@@ -364,6 +365,7 @@ async fn max_completion_tokens_aliases_max_tokens_and_conflicts_fail_on_both_rou
         Ok(GenerateOutput {
             tokens: vec![WORLD_ID],
             finish_reason: FinishReason::Length,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);

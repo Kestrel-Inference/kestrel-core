@@ -237,6 +237,10 @@ pub struct KestrelModelOutput {
     pub tokens: *mut u32,
     pub tokens_capacity: u32,
     pub tokens_len: u32,
+    /// v1.0 additive field (offset 24, still named `reserved0` in the C
+    /// header): prompt tokens served from a prefix cache for this request.
+    /// Packages without prefix caching leave it 0; hosts that predate the
+    /// field ignore it. The layout and ABI version do not change.
     pub reserved0: u32,
 }
 

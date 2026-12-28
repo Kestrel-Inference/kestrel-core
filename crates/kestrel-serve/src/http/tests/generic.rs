@@ -25,6 +25,7 @@ async fn chat_content_arrays_are_flattened_and_null_content_is_accepted() {
         Ok(GenerateOutput {
             tokens: vec![WORLD_ID, EOS_TOKEN_ID],
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -80,6 +81,7 @@ async fn generation_config_defaults_apply_when_request_omits_sampling_fields() {
         Ok(GenerateOutput {
             tokens: vec![WORLD_ID, EOS_TOKEN_ID],
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -143,6 +145,7 @@ async fn generation_config_defaults_apply_when_request_omits_sampling_fields() {
         Ok(GenerateOutput {
             tokens: vec![WORLD_ID, EOS_TOKEN_ID],
             finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 0,
         })
     });
     let router = build_router_with_state(state);
@@ -195,5 +198,59 @@ async fn chat_prompt_exceeding_max_context_returns_bad_request() {
     assert!(
         message.contains("exceeds max_context"),
         "message: {message}"
+    );
+}
+
+#[tokio::test]
+async fn responses_report_prefix_cached_prompt_tokens_in_usage() {
+    let directory = test_model_dir();
+    let (state, receiver) = test_state(&directory, 64);
+    let _worker = spawn_fake_worker(receiver, |_request| {
+        Ok(GenerateOutput {
+            tokens: vec![WORLD_ID, EOS_TOKEN_ID],
+            finish_reason: FinishReason::StopToken,
+            cached_prompt_tokens: 3,
+        })
+    });
+    let router = build_router_with_state(state);
+
+    let (status, body) = send_json(
+        &router,
+        post_json(
+            "/v1/chat/completions",
+            &json!({
+                "messages": [{"role": "user", "content": "hello"}],
+                "max_tokens": 4
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let prompt_tokens = body["usage"]["prompt_tokens"]
+        .as_u64()
+        .expect("prompt tokens");
+    assert_eq!(
+        body["usage"]["prompt_tokens_details"],
+        json!({"cached_tokens": 3})
+    );
+    assert!(
+        prompt_tokens >= 3,
+        "cached tokens cannot exceed prompt: {body}"
+    );
+
+    let (status, body) = send_json(
+        &router,
+        post_json(
+            "/v1/completions",
+            &json!({"prompt": [HELLO_ID], "max_tokens": 4}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["usage"]["prompt_tokens"], 1);
+    assert_eq!(
+        body["usage"]["prompt_tokens_details"],
+        json!({"cached_tokens": 1}),
+        "cached_tokens must be clamped to prompt_tokens"
     );
 }

@@ -10,8 +10,9 @@ use super::{
     CommonRequestFields, CompletionChoice, CompletionRequest, CompletionResponse,
     FINISH_REASON_LENGTH, FINISH_REASON_STOP, HealthResponse, ModelListResponse, ModelObject,
     OBJECT_CHAT_COMPLETION, OBJECT_LIST, OBJECT_MODEL, OBJECT_OWNED_BY, OBJECT_TEXT_COMPLETION,
-    PromptInput, StopInput, StreamOptions, Usage, build_usage, chat_completion_id, completion_id,
-    fnv1a_64, map_finish_reason, nonzero_session_hash, resolve_session_id, validate_context,
+    PromptInput, PromptTokensDetails, StopInput, StreamOptions, Usage, build_usage,
+    chat_completion_id, completion_id, fnv1a_64, map_finish_reason, nonzero_session_hash,
+    resolve_session_id, validate_context,
 };
 use crate::chat::ChatMessage;
 use crate::openai::SessionKey;
@@ -21,6 +22,7 @@ fn sample_usage() -> Usage {
         prompt_tokens: 1,
         completion_tokens: 2,
         total_tokens: 3,
+        prompt_tokens_details: PromptTokensDetails { cached_tokens: 1 },
     }
 }
 
@@ -56,7 +58,8 @@ fn completion_response_serializes_openai_snake_case_fields() {
             "usage": {
                 "prompt_tokens": 1,
                 "completion_tokens": 2,
-                "total_tokens": 3
+                "total_tokens": 3,
+                "prompt_tokens_details": {"cached_tokens": 1}
             }
         })
     );
@@ -94,7 +97,8 @@ fn chat_completion_response_serializes_openai_snake_case_fields() {
             "usage": {
                 "prompt_tokens": 1,
                 "completion_tokens": 2,
-                "total_tokens": 3
+                "total_tokens": 3,
+                "prompt_tokens_details": {"cached_tokens": 1}
             }
         })
     );
@@ -554,10 +558,28 @@ fn context_and_usage_counts_validate_bounds() {
     let overflow = validate_context(usize::MAX, 1, 8).expect_err("add overflow must fail");
     assert_eq!(overflow.status, StatusCode::BAD_REQUEST);
 
-    let usage = build_usage(2, 3).expect("build usage");
+    let usage = build_usage(2, 3, 1).expect("build usage");
     assert_eq!(usage.prompt_tokens, 2);
     assert_eq!(usage.completion_tokens, 3);
     assert_eq!(usage.total_tokens, 5);
-    let overflow = build_usage(usize::MAX, 1).expect_err("usage overflow must fail");
+    assert_eq!(usage.prompt_tokens_details.cached_tokens, 1);
+    let clamped = build_usage(2, 3, 9).expect("usage clamps cached tokens");
+    assert_eq!(clamped.prompt_tokens_details.cached_tokens, 2);
+    let overflow = build_usage(usize::MAX, 1, 0).expect_err("usage overflow must fail");
     assert_eq!(overflow.status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[test]
+fn usage_serializes_cached_prompt_tokens_details() {
+    let usage = build_usage(8, 2, 4).expect("build usage");
+    let value = serde_json::to_value(&usage).expect("serialize usage");
+    assert_eq!(
+        value,
+        json!({
+            "prompt_tokens": 8,
+            "completion_tokens": 2,
+            "total_tokens": 10,
+            "prompt_tokens_details": {"cached_tokens": 4}
+        })
+    );
 }
