@@ -251,22 +251,39 @@ fn process_batch(
     let mut requests = Vec::with_capacity(count);
     let mut token_channels = Vec::with_capacity(count);
     let mut replies = Vec::with_capacity(count);
+    let mut prompt_tokens = Vec::with_capacity(count);
+    let mut max_new_tokens = Vec::with_capacity(count);
+    let mut queue_waits = Vec::with_capacity(count);
     let batch_started = Instant::now();
     for job in jobs {
         metrics.record_request();
-        metrics.record_queue_wait(batch_started.saturating_duration_since(job.enqueued_at));
+        let queue_wait = batch_started.saturating_duration_since(job.enqueued_at);
+        metrics.record_queue_wait(queue_wait);
+        prompt_tokens.push(job.request.prompt.len());
+        max_new_tokens.push(job.request.max_new_tokens);
+        queue_waits.push(queue_wait);
         requests.push(job.request);
         token_channels.push(job.token_tx);
         replies.push(job.reply);
     }
     let mut last_emitted: Vec<Option<Instant>> = vec![None; count];
+    let mut first_emitted: Vec<Option<Instant>> = vec![None; count];
+    let mut token_counts: Vec<usize> = vec![0; count];
     let results: Vec<JobResult> =
         match engine.generate_batch_streaming(&requests, |index, token| {
             if let Some(sender) = token_channels.get(index).and_then(Option::as_ref) {
                 let _ = sender.send(token);
             }
+            let now = Instant::now();
+            if let Some(first) = first_emitted.get_mut(index)
+                && first.is_none()
+            {
+                *first = Some(now);
+            }
+            if let Some(count) = token_counts.get_mut(index) {
+                *count = count.saturating_add(1);
+            }
             if let Some(last) = last_emitted.get_mut(index) {
-                let now = Instant::now();
                 if let Some(previous) = *last {
                     metrics.record_itl(now.saturating_duration_since(previous));
                 }
@@ -287,6 +304,38 @@ fn process_batch(
             }
         };
     drop(token_channels);
+    let finished = Instant::now();
+    for index in 0..count {
+        let queue_ms = queue_waits[index].as_secs_f64() * 1000.0;
+        let ttft_ms = first_emitted[index]
+            .map_or(finished.saturating_duration_since(batch_started), |first| {
+                first.saturating_duration_since(batch_started)
+            })
+            .as_secs_f64()
+            * 1000.0;
+        let total_ms = last_emitted[index]
+            .unwrap_or(finished)
+            .saturating_duration_since(batch_started)
+            .as_secs_f64()
+            * 1000.0;
+        let decode_ms = (total_ms - ttft_ms).max(0.0);
+        let output_tokens = token_counts[index];
+        let tok_per_s = if decode_ms > 0.0 {
+            output_tokens.saturating_sub(1) as f64 * 1000.0 / decode_ms
+        } else {
+            0.0
+        };
+        let status = if results[index].is_ok() {
+            "ok"
+        } else {
+            "error"
+        };
+        tracing::info!(
+            "request {index} {status} prompt_tokens={} max_new_tokens={} queue_ms={queue_ms:.1} ttft_ms={ttft_ms:.1} total_ms={total_ms:.1} decode_tok_s={tok_per_s:.1} output_tokens={output_tokens}",
+            prompt_tokens[index],
+            max_new_tokens[index]
+        );
+    }
     for (reply, result) in replies.into_iter().zip(results) {
         let _ = reply.send(result);
     }

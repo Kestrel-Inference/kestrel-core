@@ -36,13 +36,21 @@ fn require_finite(values: &[f32], context: &str) -> Result<(), WeightError> {
     Ok(())
 }
 
-fn quantized_code(value: f32, scale: f32, min: i8, max: i8) -> i8 {
+fn quantized_code_with(value: f32, scale: f32, min: i8, max: i8, round: fn(f32) -> f32) -> i8 {
     if scale == 0.0 {
         return 0;
     }
-    (value / scale)
-        .round()
-        .clamp(f32::from(min), f32::from(max)) as i8
+    round(value / scale).clamp(f32::from(min), f32::from(max)) as i8
+}
+
+fn quantized_code(value: f32, scale: f32, min: i8, max: i8) -> i8 {
+    quantized_code_with(value, scale, min, max, f32::round)
+}
+
+/// Quantizes `value / scale` with ties-to-even rounding and clamps to
+/// `[min, max]`. A zero scale produces a zero code.
+pub fn quantized_code_ties_even(value: f32, scale: f32, min: i8, max: i8) -> i8 {
+    quantized_code_with(value, scale, min, max, f32::round_ties_even)
 }
 
 fn scale_to_f16(scale: f32, context: &str) -> Result<(u16, f32), WeightError> {

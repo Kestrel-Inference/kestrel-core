@@ -636,7 +636,7 @@ impl PagedKvPool {
         debug_assert!(blk.ref_count == 0 && blk.in_radix);
         blk.in_radix = false;
         let shard = (id as usize) % self.dcp_size;
-        self.free_unhashed_shards[shard].push_back(id);
+        self.free_unhashed_shards[shard].push_front(id);
         self.free_unhashed_count += 1;
         true
     }
@@ -707,7 +707,7 @@ impl PagedKvPool {
         blk.ref_count -= 1;
         if blk.ref_count == 0 && !blk.in_radix {
             let shard = (phys_id as usize) % self.dcp_size;
-            self.free_unhashed_shards[shard].push_back(phys_id);
+            self.free_unhashed_shards[shard].push_front(phys_id);
             self.free_unhashed_count += 1;
         }
     }

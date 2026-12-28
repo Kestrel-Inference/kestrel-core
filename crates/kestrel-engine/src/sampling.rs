@@ -4,6 +4,7 @@ use std::mem::size_of;
 
 use kestrel_backend::{BackendError, Buffer, Context, HostBuffer, SampleArgs, Stream, TensorView};
 use kestrel_backend_abi::KESTREL_DTYPE_UINT32;
+use kestrel_weights::dtype_size_bytes;
 
 use crate::batch::ActiveSequence;
 use crate::types::{EngineError, SamplingParams};
@@ -15,11 +16,14 @@ struct SampleOutput<'a> {
     tokens: &'a mut Vec<u32>,
 }
 
-struct LogitRows<'a> {
-    logits: &'a Buffer,
-    dtype: u32,
-    rows: usize,
-    vocab: usize,
+/// A `[rows, vocab]` window into a wider logits buffer.
+#[derive(Clone, Copy)]
+pub struct LogitWindow<'a> {
+    pub logits: &'a Buffer,
+    pub dtype: u32,
+    pub row_offset: usize,
+    pub rows: usize,
+    pub vocab: usize,
 }
 
 struct RowParameters<'a> {
@@ -112,9 +116,10 @@ impl SampleScratch {
             },
             context,
             stream,
-            LogitRows {
+            LogitWindow {
                 logits,
                 dtype,
+                row_offset: 0,
                 rows,
                 vocab,
             },
@@ -172,9 +177,10 @@ impl SampleScratch {
             },
             context,
             stream,
-            LogitRows {
+            LogitWindow {
                 logits,
                 dtype: compute_dtype,
+                row_offset: 0,
                 rows,
                 vocab,
             },
@@ -241,12 +247,66 @@ impl SampleScratch {
             },
             context,
             stream,
-            LogitRows {
+            LogitWindow {
                 logits,
                 dtype,
+                row_offset: 0,
                 rows,
                 vocab,
             },
+            RowParameters {
+                temperatures: temperatures.as_slice(),
+                top_p: top_p.as_slice(),
+                top_k: top_k.as_slice(),
+                seeds: seeds.as_slice(),
+                min_p: min_p.as_slice(),
+            },
+        )?;
+        Ok(tokens.as_slice())
+    }
+
+    /// Like [`Self::sample_repeated`], reading rows from a logits window
+    /// (batch speculative verification).
+    pub fn sample_repeated_at(
+        &mut self,
+        context: &Context,
+        stream: &Stream,
+        window: LogitWindow<'_>,
+        sampling: &SamplingParams,
+    ) -> Result<&[u32], EngineError> {
+        let rows = window.rows;
+        self.temperatures.clear();
+        self.temperatures.resize(rows, sampling.temperature);
+        self.top_p.clear();
+        self.top_p.resize(rows, sampling.top_p);
+        self.top_k.clear();
+        self.top_k.resize(rows, sampling.top_k);
+        self.seeds.clear();
+        self.seeds
+            .extend((0..rows).map(|row| sampling.seed.wrapping_add(row as u64)));
+        self.min_p.clear();
+        self.min_p.resize(rows, sampling.min_p);
+        let Self {
+            tokens_buffer,
+            host_bytes,
+            host_pinned,
+            tokens,
+            temperatures,
+            top_p,
+            top_k,
+            seeds,
+            min_p,
+        } = self;
+        sample_rows_inner(
+            SampleOutput {
+                tokens_buffer,
+                host_bytes,
+                host_pinned,
+                tokens,
+            },
+            context,
+            stream,
+            window,
             RowParameters {
                 temperatures: temperatures.as_slice(),
                 top_p: top_p.as_slice(),
@@ -303,7 +363,7 @@ fn sample_rows_inner(
     output: SampleOutput<'_>,
     context: &Context,
     stream: &Stream,
-    input: LogitRows<'_>,
+    input: LogitWindow<'_>,
     params: RowParameters<'_>,
 ) -> Result<(), EngineError> {
     let SampleOutput {
@@ -312,9 +372,10 @@ fn sample_rows_inner(
         host_pinned,
         tokens,
     } = output;
-    let LogitRows {
+    let LogitWindow {
         logits,
         dtype,
+        row_offset,
         rows,
         vocab,
     } = input;
@@ -348,8 +409,24 @@ fn sample_rows_inner(
     let tokens_buffer = tokens_buffer
         .as_ref()
         .ok_or_else(|| EngineError::Backend("sample token buffer is missing".to_string()))?;
-    let logits_view =
-        TensorView::dense(logits, dtype, &[rows as u64, vocab as u64]).map_err(backend_error)?;
+    let logits_view = if row_offset == 0 {
+        TensorView::dense(logits, dtype, &[rows as u64, vocab as u64]).map_err(backend_error)?
+    } else {
+        let elem_size = dtype_size_bytes(dtype).ok_or_else(|| {
+            EngineError::InvalidArgument(format!("unsupported logits dtype {dtype}"))
+        })?;
+        let row_bytes = vocab.checked_mul(elem_size).ok_or_else(|| {
+            EngineError::InvalidArgument("logits row byte size overflows usize".to_string())
+        })?;
+        let offset_bytes = row_offset.checked_mul(row_bytes).ok_or_else(|| {
+            EngineError::InvalidArgument("logits row offset overflows usize".to_string())
+        })?;
+        let offset = u64::try_from(offset_bytes).map_err(|_| {
+            EngineError::InvalidArgument("logits row offset exceeds u64".to_string())
+        })?;
+        TensorView::dense_at(logits, dtype, &[rows as u64, vocab as u64], offset)
+            .map_err(backend_error)?
+    };
     let out_tokens = TensorView::dense(tokens_buffer, KESTREL_DTYPE_UINT32, &[rows as u64])
         .map_err(backend_error)?;
     let args = SampleArgs {

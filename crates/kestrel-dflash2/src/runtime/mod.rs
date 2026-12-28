@@ -50,6 +50,11 @@ pub const RING_ALIGN: usize = 16;
 /// The valid prefix is `[num_taps, rows, hidden]` contiguous in `dtype`, with
 /// tap slot `i` corresponding to `layers[i]`. The underlying target workspace
 /// buffer may be larger and is overwritten by the next forward pass.
+///
+/// `generation` identifies the tap storage from the producer's perspective and
+/// must change whenever the backing buffer is released or reallocated.
+/// Captured draft-append graphs embed the buffer address, so callers that
+/// rebuild tap storage must increment it to keep cached graphs valid.
 #[derive(Debug, Clone, Copy)]
 pub struct DraftTaps<'a> {
     pub buffer: &'a Buffer,
@@ -58,6 +63,7 @@ pub struct DraftTaps<'a> {
     pub rows: usize,
     pub hidden: usize,
     pub layers: &'a [usize],
+    pub generation: u64,
 }
 
 /// Sampled DFlash2 selector output for one draft block.

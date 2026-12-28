@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use kestrel_backend::{Buffer, Context, Stream};
 use kestrel_weights::{decode_to_f32, dtype_size_bytes};
 
+use crate::sampling::LogitWindow;
 use crate::thinking::ThinkingState;
 use crate::types::{EngineError, SamplingParams, ThinkingBudget};
 
@@ -263,6 +264,33 @@ pub fn read_logits_rows(
     rows: usize,
     vocab: usize,
 ) -> Result<Vec<f32>, EngineError> {
+    read_logits_rows_at(
+        context,
+        stream,
+        LogitWindow {
+            logits,
+            dtype,
+            row_offset: 0,
+            rows,
+            vocab,
+        },
+    )
+}
+
+/// Reads `rows` logits rows starting at `row_offset` from a wider logits
+/// buffer holding `[*, vocab]` rows in the same dtype.
+pub fn read_logits_rows_at(
+    context: &Context,
+    stream: &Stream,
+    window: LogitWindow<'_>,
+) -> Result<Vec<f32>, EngineError> {
+    let LogitWindow {
+        logits,
+        dtype,
+        row_offset,
+        rows,
+        vocab,
+    } = window;
     let elem_size = dtype_size_bytes(dtype)
         .ok_or_else(|| EngineError::InvalidArgument(format!("unsupported logits dtype {dtype}")))?;
     let count = rows.checked_mul(vocab).ok_or_else(|| {
@@ -271,9 +299,17 @@ pub fn read_logits_rows(
     let bytes_len = count.checked_mul(elem_size).ok_or_else(|| {
         EngineError::InvalidArgument("logits byte length overflows usize".to_string())
     })?;
+    let row_bytes = vocab.checked_mul(elem_size).ok_or_else(|| {
+        EngineError::InvalidArgument("logits row bytes overflow usize".to_string())
+    })?;
+    let offset_bytes = row_offset.checked_mul(row_bytes).ok_or_else(|| {
+        EngineError::InvalidArgument("logits row offset overflows usize".to_string())
+    })?;
+    let offset = u64::try_from(offset_bytes)
+        .map_err(|_| EngineError::InvalidArgument("logits row offset exceeds u64".to_string()))?;
     let mut bytes = vec![0u8; bytes_len];
     context
-        .copy_d2h(stream, logits, 0, &mut bytes)
+        .copy_d2h(stream, logits, offset, &mut bytes)
         .map_err(|error| EngineError::Backend(error.to_string()))?;
     Ok(decode_to_f32(&bytes, dtype)?)
 }

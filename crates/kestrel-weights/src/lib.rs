@@ -17,7 +17,7 @@ pub use rotary::rotary_cache_values;
 
 pub use affine::{
     W4_GROUP_SIZE, dequantize_w4_group32, dequantize_w8_per_channel, quantize_w4_group32,
-    quantize_w8_per_channel,
+    quantize_w8_per_channel, quantized_code_ties_even,
 };
 pub use convert::{
     append_f32_le_bytes_to_dtype, checked_f32, convert_tensor_bytes, decode_to_f32,

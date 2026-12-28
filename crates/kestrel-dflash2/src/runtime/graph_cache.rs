@@ -113,11 +113,15 @@ pub(super) struct AppendGraphKey {
     pub(super) row_offset: usize,
     pub(super) ring_offset: u64,
     pub(super) rope_generation: u64,
+    pub(super) taps_generation: u64,
 }
 
 struct AppendGraphState {
     enabled: bool,
     failures: u32,
+    /// Identity of the target tap storage the cached graphs were captured
+    /// against: host buffer handle plus producer generation.
+    tap_identity: Option<(usize, u64)>,
     warmed: HashSet<AppendGraphKey>,
     graphs: HashMap<AppendGraphKey, Graph>,
 }
@@ -125,6 +129,9 @@ struct AppendGraphState {
 /// Lazily captured graphs for the small decode context-append pass. The graph
 /// is warmed eagerly once, captured on the second call for the same geometry,
 /// and replayed thereafter; metadata uploads stay outside the graph.
+///
+/// Captured kernels embed the target tap buffer address, so the cache drops
+/// its graphs whenever the caller reports different tap storage.
 pub(super) struct AppendGraphCache {
     state: RefCell<AppendGraphState>,
 }
@@ -135,10 +142,23 @@ impl AppendGraphCache {
             state: RefCell::new(AppendGraphState {
                 enabled,
                 failures: 0,
+                tap_identity: None,
                 warmed: HashSet::new(),
                 graphs: HashMap::new(),
             }),
         }
+    }
+
+    /// Drops cached graphs when the target tap storage identity changed.
+    pub(super) fn bind_tap_storage(&self, buffer: usize, generation: u64) {
+        let mut state = self.state.borrow_mut();
+        let identity = (buffer, generation);
+        if state.tap_identity == Some(identity) {
+            return;
+        }
+        state.graphs.clear();
+        state.warmed.clear();
+        state.tap_identity = Some(identity);
     }
 
     fn note_failure(state: &mut AppendGraphState) {
@@ -273,6 +293,7 @@ mod tests {
             row_offset: 0,
             ring_offset: 0,
             rope_generation: 1,
+            taps_generation: 1,
         };
         let cache = AppendGraphCache::new(false);
         assert!(cache.state.borrow().warmed.is_empty());
@@ -287,5 +308,39 @@ mod tests {
                 ..key
             }
         );
+        assert_ne!(
+            key,
+            AppendGraphKey {
+                rows: 2,
+                taps_rows: 4,
+                taps_generation: 2,
+                ..key
+            }
+        );
+    }
+
+    #[test]
+    fn append_graph_cache_drops_graphs_when_tap_storage_changes() {
+        let cache = AppendGraphCache::new(false);
+        let key = AppendGraphKey {
+            rows: 1,
+            taps_rows: 4,
+            row_offset: 0,
+            ring_offset: 0,
+            rope_generation: 1,
+            taps_generation: 1,
+        };
+        cache.bind_tap_storage(0x1000, 1);
+        cache.state.borrow_mut().warmed.insert(key);
+        cache.bind_tap_storage(0x1000, 1);
+        assert!(cache.state.borrow().warmed.contains(&key));
+        assert_eq!(cache.state.borrow().warmed.len(), 1);
+        cache.bind_tap_storage(0x2000, 1);
+        assert!(cache.state.borrow().warmed.is_empty());
+        assert_eq!(cache.state.borrow().tap_identity, Some((0x2000, 1)));
+        cache.state.borrow_mut().warmed.insert(key);
+        cache.bind_tap_storage(0x2000, 2);
+        assert!(cache.state.borrow().warmed.is_empty());
+        assert_eq!(cache.state.borrow().tap_identity, Some((0x2000, 2)));
     }
 }

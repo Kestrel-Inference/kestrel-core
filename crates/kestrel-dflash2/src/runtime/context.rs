@@ -72,6 +72,8 @@ impl DraftRuntime {
             .rope_cache
             .ensure(ctx, stream, config, end_position)?;
         let rope_generation = self.workspace.rope_cache.generation();
+        self.append_graphs
+            .bind_tap_storage(taps.buffer.raw_handle() as usize, taps.generation);
         let ring_size = self.ring_size;
         let ring_offset = self.ring_offset(slot)?;
         let chunk_capacity = self.workspace.chunk_capacity;
@@ -96,6 +98,7 @@ impl DraftRuntime {
                     row_offset: chunk_offset,
                     ring_offset,
                     rope_generation,
+                    taps_generation: taps.generation,
                 };
                 self.append_graphs
                     .run(ctx, stream, key, || pass.append_chunk(taps, chunk_offset))?;
