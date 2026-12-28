@@ -87,15 +87,17 @@ struct ChatDelta<'a> {
 #[derive(Serialize)]
 struct StreamToolCallDelta {
     index: usize,
-    id: String,
-    #[serde(rename = "type")]
-    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    kind: Option<&'static str>,
     function: ToolCallFunctionDelta,
 }
 
 #[derive(Serialize)]
 struct ToolCallFunctionDelta {
-    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
     arguments: String,
 }
 
@@ -135,6 +137,7 @@ pub(crate) fn start_stream(
         identity,
         parser: pending.parser,
         tool_calls_emitted: false,
+        tool_call_indices: Vec::new(),
         prompt_tokens,
         include_usage,
         token_rx,
@@ -162,6 +165,7 @@ struct StreamState {
     identity: StreamIdentity,
     parser: Box<dyn OutputParser>,
     tool_calls_emitted: bool,
+    tool_call_indices: Vec<u32>,
     prompt_tokens: usize,
     include_usage: bool,
     token_rx: mpsc::UnboundedReceiver<u32>,
@@ -250,8 +254,7 @@ impl StreamState {
                         continue;
                     }
                     self.tool_calls_emitted = true;
-                    let deltas = calls.into_iter().map(stream_tool_call_delta).collect();
-                    self.push_tool_calls_frame(deltas);
+                    self.emit_tool_call_deltas(calls);
                 }
             }
         }
@@ -462,6 +465,31 @@ impl StreamState {
         self.frames.push_back(encode_sse_frame(&chunk));
     }
 
+    /// Emits OpenAI-style tool-call delta frames: a call's first delta carries
+    /// its id, type and function name, later deltas only append
+    /// `function.arguments`. Consecutive opening deltas stay in one frame so a
+    /// parser that reports whole calls keeps the single-frame shape.
+    fn emit_tool_call_deltas(&mut self, calls: Vec<ToolCallDelta>) {
+        let mut opening = Vec::new();
+        for delta in calls {
+            if !self.tool_call_indices.contains(&delta.index) {
+                self.tool_call_indices.push(delta.index);
+                opening.push(stream_tool_call_opening(delta));
+                continue;
+            }
+            if !opening.is_empty() {
+                self.push_tool_calls_frame(std::mem::take(&mut opening));
+            }
+            if delta.arguments.is_empty() {
+                continue;
+            }
+            self.push_tool_calls_frame(vec![stream_tool_call_continuation(delta)]);
+        }
+        if !opening.is_empty() {
+            self.push_tool_calls_frame(opening);
+        }
+    }
+
     fn push_tool_calls_frame(&mut self, tool_calls: Vec<StreamToolCallDelta>) {
         let chunk = ChatStreamChunk {
             id: &self.identity.id,
@@ -525,13 +553,25 @@ impl StreamState {
     }
 }
 
-fn stream_tool_call_delta(delta: ToolCallDelta) -> StreamToolCallDelta {
+fn stream_tool_call_opening(delta: ToolCallDelta) -> StreamToolCallDelta {
     StreamToolCallDelta {
         index: usize::try_from(delta.index).unwrap_or(usize::MAX),
-        id: delta.id,
-        kind: TOOL_CALL_KIND_FUNCTION,
+        id: Some(delta.id),
+        kind: Some(TOOL_CALL_KIND_FUNCTION),
         function: ToolCallFunctionDelta {
-            name: delta.name,
+            name: Some(delta.name),
+            arguments: delta.arguments,
+        },
+    }
+}
+
+fn stream_tool_call_continuation(delta: ToolCallDelta) -> StreamToolCallDelta {
+    StreamToolCallDelta {
+        index: usize::try_from(delta.index).unwrap_or(usize::MAX),
+        id: None,
+        kind: None,
+        function: ToolCallFunctionDelta {
+            name: None,
             arguments: delta.arguments,
         },
     }

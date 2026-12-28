@@ -137,6 +137,125 @@ async fn chat_stream_emits_protocol_tool_call_frames_exactly() {
 }
 
 #[tokio::test]
+async fn chat_stream_emits_incremental_tool_call_argument_frames() {
+    let tool_call = |index: u32, id: &str, name: &str, arguments: &str| ToolCallDelta {
+        index,
+        id: id.to_string(),
+        name: name.to_string(),
+        arguments: arguments.to_string(),
+    };
+    let plan = FakeParserPlan::new()
+        .with_token_events(
+            52,
+            vec![OutputEvent::ToolCalls {
+                calls: vec![tool_call(0, "call_0", "lookup", r#"{"q": "#)],
+            }],
+        )
+        .with_token_events(
+            53,
+            vec![OutputEvent::ToolCalls {
+                calls: vec![tool_call(0, "", "", r#""x"}"#)],
+            }],
+        )
+        .with_token_events(
+            54,
+            vec![OutputEvent::ToolCalls {
+                calls: vec![tool_call(1, "call_1", "other", r#"{"x": "hello"}"#)],
+            }],
+        );
+    let fake = crate::http::tests::fake::FakeProtocol::new(fake_info());
+    let fake = fake
+        .with_chat_render_result(chat_render(vec![52, 53, 54], false))
+        .with_parser_plan(plan);
+    let (state, receiver, _capture) = state_with_fake(fake, "test-model", 64);
+    let _worker = spawn_fake_streaming_worker(receiver, |_request, token_tx| {
+        if let Some(sender) = token_tx {
+            for token in [52, 53, 54] {
+                sender.send(token).expect("send token");
+            }
+        }
+        Ok(GenerateOutput {
+            tokens: vec![52, 53, 54],
+            finish_reason: FinishReason::StopToken,
+        })
+    });
+    let router = build_router_with_state(state);
+    let payload = json!({
+        "messages": [{"role": "user", "content": "lookup x"}],
+        "tools": [{"type": "function", "function": {"name": "lookup"}}],
+        "max_tokens": 8
+    });
+    let (status, unary) =
+        crate::http::tests::send_json(&router, post_json("/v1/chat/completions", &payload)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(unary["choices"][0]["finish_reason"], "tool_calls");
+    assert_eq!(
+        unary["choices"][0]["message"]["tool_calls"],
+        json!([
+            {
+                "id": "call_0",
+                "type": "function",
+                "function": {"name": "lookup", "arguments": r#"{"q": "x"}"#}
+            },
+            {
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "other", "arguments": r#"{"x": "hello"}"#}
+            }
+        ])
+    );
+
+    let mut stream_payload = payload;
+    stream_payload["stream"] = json!(true);
+    let (status, headers, body) =
+        send_stream(&router, post_json("/v1/chat/completions", &stream_payload)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_sse_headers(&headers);
+    let (frames, done) = parse_sse(&body);
+    assert!(done);
+    assert_eq!(frames.len(), 5, "frames: {frames:?}");
+    assert_eq!(
+        frames[0]["choices"][0]["delta"],
+        json!({"role": "assistant"})
+    );
+    assert_eq!(
+        frames[1]["choices"][0]["delta"],
+        json!({
+            "tool_calls": [{
+                "index": 0,
+                "id": "call_0",
+                "type": "function",
+                "function": {"name": "lookup", "arguments": r#"{"q": "#}
+            }]
+        })
+    );
+    assert_eq!(
+        frames[2]["choices"][0]["delta"],
+        json!({
+            "tool_calls": [{
+                "index": 0,
+                "function": {"arguments": r#""x"}"#}
+            }]
+        })
+    );
+    assert_eq!(
+        frames[3]["choices"][0]["delta"],
+        json!({
+            "tool_calls": [{
+                "index": 1,
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "other", "arguments": r#"{"x": "hello"}"#}
+            }]
+        })
+    );
+    assert_eq!(
+        frames[4]["choices"][0]["finish_reason"],
+        json!("tool_calls")
+    );
+}
+
+#[tokio::test]
 async fn reasoning_content_and_content_agree_between_unary_and_stream() {
     let plan = FakeParserPlan::new()
         .with_token_events(

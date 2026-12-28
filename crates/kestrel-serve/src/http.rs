@@ -417,18 +417,35 @@ fn merge_stop_strings(base: &[String], extra: &[String], request: &[String]) -> 
     merged
 }
 
+/// Builds complete tool calls from parser deltas. Deltas sharing an index (a
+/// streamed call: opening id/name plus argument fragments) merge into one call
+/// in first-seen order; one delta per index keeps the original shape.
 fn convert_tool_calls(deltas: &[ToolCallDelta]) -> Vec<ToolCall> {
-    deltas
-        .iter()
-        .map(|delta| ToolCall {
-            id: delta.id.clone(),
-            kind: "function".to_string(),
-            function: ToolCallFunction {
-                name: delta.name.clone(),
-                arguments: delta.arguments.clone(),
+    let mut calls: Vec<(u32, ToolCall)> = Vec::new();
+    for delta in deltas {
+        if let Some((_, existing)) = calls.iter_mut().find(|(index, _)| *index == delta.index) {
+            if existing.id.is_empty() && !delta.id.is_empty() {
+                existing.id.clone_from(&delta.id);
+            }
+            if existing.function.name.is_empty() && !delta.name.is_empty() {
+                existing.function.name.clone_from(&delta.name);
+            }
+            existing.function.arguments.push_str(&delta.arguments);
+            continue;
+        }
+        calls.push((
+            delta.index,
+            ToolCall {
+                id: delta.id.clone(),
+                kind: "function".to_string(),
+                function: ToolCallFunction {
+                    name: delta.name.clone(),
+                    arguments: delta.arguments.clone(),
+                },
             },
-        })
-        .collect()
+        ));
+    }
+    calls.into_iter().map(|(_, call)| call).collect()
 }
 
 fn protocol_error(error: ProtocolError) -> ApiError {

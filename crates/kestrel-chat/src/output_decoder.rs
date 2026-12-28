@@ -248,12 +248,16 @@ impl AggregatedOutput {
 pub fn aggregate_events(events: &[OutputEvent]) -> AggregatedOutput {
     let mut reasoning = String::new();
     let mut content = String::new();
-    let mut tool_calls = Vec::new();
+    let mut tool_calls: Vec<ToolCallDelta> = Vec::new();
     for event in events {
         match event {
             OutputEvent::Reasoning { text } => reasoning.push_str(text),
             OutputEvent::Content { text } => content.push_str(text),
-            OutputEvent::ToolCalls { calls } => tool_calls.extend(calls.iter().cloned()),
+            OutputEvent::ToolCalls { calls } => {
+                for delta in calls {
+                    merge_tool_call_delta(&mut tool_calls, delta);
+                }
+            }
         }
     }
     AggregatedOutput {
@@ -261,6 +265,23 @@ pub fn aggregate_events(events: &[OutputEvent]) -> AggregatedOutput {
         content,
         tool_calls,
     }
+}
+
+/// Appends one parser tool-call delta to the aggregated calls. Deltas sharing
+/// an index merge (opening id/name plus argument fragments); a new index
+/// starts a new call in first-seen order.
+fn merge_tool_call_delta(calls: &mut Vec<ToolCallDelta>, delta: &ToolCallDelta) {
+    if let Some(existing) = calls.iter_mut().find(|item| item.index == delta.index) {
+        if existing.id.is_empty() && !delta.id.is_empty() {
+            existing.id.clone_from(&delta.id);
+        }
+        if existing.name.is_empty() && !delta.name.is_empty() {
+            existing.name.clone_from(&delta.name);
+        }
+        existing.arguments.push_str(&delta.arguments);
+        return;
+    }
+    calls.push(delta.clone());
 }
 
 /// Earliest byte index of any stop string in `text`.
