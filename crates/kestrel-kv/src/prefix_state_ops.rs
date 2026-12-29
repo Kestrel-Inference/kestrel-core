@@ -274,6 +274,37 @@ impl HybridPrefixCache {
         )
     }
 
+    /// Records the forward-shape tag of the boundary block and the ordered shape digest of
+    /// the checkpoint's prefix blocks for a resident checkpoint.
+    pub fn set_checkpoint_shape(
+        &mut self,
+        block_hash: u64,
+        shape_tag: crate::shape_tag::ShapeTag,
+        shape_digest: u64,
+    ) -> bool {
+        if let Some(entry) = self.entries.get_mut(&block_hash) {
+            entry.shape_tag = shape_tag;
+            entry.shape_digest = shape_digest;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Records the forward-shape tag of the boundary block for a resident checkpoint.
+    pub fn set_checkpoint_shape_tag(
+        &mut self,
+        block_hash: u64,
+        shape_tag: crate::shape_tag::ShapeTag,
+    ) -> bool {
+        if let Some(entry) = self.entries.get_mut(&block_hash) {
+            entry.shape_tag = shape_tag;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Inserts or replaces a hybrid checkpoint with full host-side FlashStates metadata (`is_fork`
     /// protection for shared-prefix split boundaries and `rebuild_tokens` for `state_cost` ranking).
     pub fn insert_checkpoint_with_meta(
@@ -400,6 +431,8 @@ impl HybridPrefixCache {
                 cost_priority,
                 last_child_hash: None,
                 session_id: None,
+                shape_tag: crate::shape_tag::SHAPE_TAG_UNSPECIFIED,
+                shape_digest: 0,
             },
         );
         evicted

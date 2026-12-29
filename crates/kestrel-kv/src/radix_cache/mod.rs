@@ -409,6 +409,40 @@ impl RadixCache {
         self.hash_to_node.contains_key(&block_hash)
     }
 
+    /// Physical block ID currently stored for resident `block_hash` (linear scan inside the
+    /// hosting compressed node; nodes hold few keys in practice).
+    pub fn physical_block_for_hash(&self, block_hash: u64) -> Option<i32> {
+        let &nid = self.hash_to_node.get(&block_hash)?;
+        let node = self.node(nid)?;
+        let pos = node.keys.iter().position(|&k| k == block_hash)?;
+        node.blocks.get(pos).copied()
+    }
+
+    /// Replaces the resident physical block stored for `block_hash` from `old_block` to
+    /// `new_block` (last-writer-wins for a differing forward-shape class). Keys, pins, and
+    /// node geometry are unchanged. Returns true when the swap happened.
+    pub fn replace_block_in_place(
+        &mut self,
+        block_hash: u64,
+        old_block: i32,
+        new_block: i32,
+    ) -> bool {
+        let Some(&nid) = self.hash_to_node.get(&block_hash) else {
+            return false;
+        };
+        let Some(node) = self.nodes.get_mut(nid).and_then(Option::as_mut) else {
+            return false;
+        };
+        let Some(pos) = node.keys.iter().position(|&k| k == block_hash) else {
+            return false;
+        };
+        if node.blocks.get(pos) != Some(&old_block) {
+            return false;
+        }
+        node.blocks[pos] = new_block;
+        true
+    }
+
     #[inline]
     pub fn is_hash_unpinned(&self, block_hash: u64) -> bool {
         self.hash_to_node

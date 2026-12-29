@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Kestrel v1.0 — Unified Paged KV Block Pool backed by Pure-Rust Compressed RadixCache.
 
+mod shape;
 mod slots;
 
 use std::collections::{HashMap, VecDeque};
@@ -11,11 +12,14 @@ use crate::hicache::{HiCacheEvictOp, HiCachePrefetchOp, L2HostHiCache};
 use crate::radix_cache::{
     NodeId, PrefixKey, RadixCache, TextBlockHashIter, hash_text_block, root_prefix_seed,
 };
+use crate::shape_tag::{SHAPE_TAG_UNSPECIFIED, ShapeTag, shape_tags_compatible};
 
 #[derive(Debug, Clone)]
 pub(crate) struct PhysicalBlock {
     pub(crate) ref_count: u32,
     pub(crate) in_radix: bool,
+    /// Forward-shape class of the pass(es) that wrote this block's KV bits.
+    pub(crate) shape_tag: ShapeTag,
 }
 
 #[derive(Debug, Clone)]
@@ -88,6 +92,7 @@ impl PagedKvPool {
             blocks.push(PhysicalBlock {
                 ref_count: 0,
                 in_radix: false,
+                shape_tag: SHAPE_TAG_UNSPECIFIED,
             });
         }
         Self {
@@ -563,16 +568,39 @@ impl PagedKvPool {
             if was_adopted {
                 self.blocks[phys_id as usize].in_radix = true;
             } else if canon_id != phys_id {
-                // Canonicalize the sequence's block_table onto the already-resident RadixTree
-                // physical block so subsequent chunks & hybrid checkpoints observe the exact same
-                // KV tensor as future prefix-cache hits, and immediately reclaim the duplicate block.
-                self.blocks[canon_id as usize].ref_count += 1;
-                if let Some(seq) = self.seqs.get_mut(&seq_id)
-                    && let Some(slot) = seq.block_table.get_mut(old_hashed + offset)
+                let own_tag = self.blocks[phys_id as usize].shape_tag;
+                let canon_tag = self.blocks[canon_id as usize].shape_tag;
+                if shape_tags_compatible(own_tag, canon_tag) {
+                    // Canonicalize the sequence's block_table onto the already-resident RadixTree
+                    // physical block (same forward-shape class, so bit-identical KV) and
+                    // immediately reclaim the duplicate block.
+                    self.blocks[canon_id as usize].ref_count += 1;
+                    if let Some(seq) = self.seqs.get_mut(&seq_id)
+                        && let Some(slot) = seq.block_table.get_mut(old_hashed + offset)
+                    {
+                        *slot = canon_id;
+                    }
+                    dup_to_release.push(phys_id);
+                } else if self
+                    .radix
+                    .replace_block_in_place(new_keys[offset], canon_id, phys_id)
                 {
-                    *slot = canon_id;
+                    // Different forward-shape class for the same token hash: the new block's KV
+                    // bits are the ones this request computed, so the radix entry is rebound to
+                    // them (last writer wins). Any state checkpoint anchored on the old bits
+                    // becomes stale and is invalidated.
+                    self.blocks[phys_id as usize].in_radix = true;
+                    if self.radix.forget_state_anchor(new_keys[offset]) {
+                        self.evicted_hashes.push(new_keys[offset]);
+                    }
+                    let old = &mut self.blocks[canon_id as usize];
+                    old.in_radix = false;
+                    if old.ref_count == 0 {
+                        let shard = (canon_id as usize) % self.dcp_size;
+                        self.free_unhashed_shards[shard].push_front(canon_id);
+                        self.free_unhashed_count += 1;
+                    }
                 }
-                dup_to_release.push(phys_id);
             }
         }
         if let Some(seq) = self.seqs.get_mut(&seq_id) {
@@ -647,6 +675,7 @@ impl PagedKvPool {
         let blk = &mut self.blocks[id as usize];
         debug_assert!(blk.ref_count == 0 && !blk.in_radix);
         blk.ref_count = 1;
+        blk.shape_tag = SHAPE_TAG_UNSPECIFIED;
         Some(id)
     }
 

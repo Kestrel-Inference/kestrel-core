@@ -368,11 +368,57 @@ impl HybridPrefixCache {
         kv_pool: &PagedKvPool,
         block_hashes: &[u64],
     ) -> Option<(usize, &HybridPrefixEntry)> {
+        self.lookup_longest_prefix_mut_shaped(kv_pool, block_hashes, &[])
+    }
+
+    /// Shape-aware variant of [`Self::lookup_longest_prefix_mut`]: a checkpoint is only a hit
+    /// when its recorded boundary-block shape tag equals the current request's expected tag at
+    /// that boundary (`expected_tags[matched_blocks - 1]`; missing entries mean unspecified).
+    pub fn lookup_longest_prefix_mut_shaped(
+        &mut self,
+        kv_pool: &PagedKvPool,
+        block_hashes: &[u64],
+        expected_tags: &[crate::shape_tag::ShapeTag],
+    ) -> Option<(usize, &HybridPrefixEntry)> {
+        let expected_at = |m: usize| -> crate::shape_tag::ShapeTag {
+            expected_tags
+                .get(m - 1)
+                .copied()
+                .unwrap_or(crate::shape_tag::SHAPE_TAG_UNSPECIFIED)
+        };
         let resident_len = block_hashes
             .iter()
             .take_while(|&&h| kv_pool.contains_prefix_hash(h))
             .count();
         let bs = kv_pool.block_size();
+        // Shape gating: a checkpoint is only reusable when the resident prefix blocks still
+        // carry the shape tags the current request would have produced cold (bit-identical
+        // KV pass class), and their ordered digest equals the one recorded at snapshot time.
+        let digests = kv_pool.prefix_shape_digests(&block_hashes[..resident_len]);
+        let shape_ok = |h: u64, m: usize, e: &HybridPrefixEntry| {
+            let want = expected_at(m);
+            if e.shape_digest == 0 && e.shape_tag == crate::shape_tag::SHAPE_TAG_UNSPECIFIED {
+                return want == crate::shape_tag::SHAPE_TAG_UNSPECIFIED;
+            }
+            if e.shape_digest != 0 && digests.get(m - 1).copied() != Some(e.shape_digest) {
+                return false;
+            }
+            if e.shape_tag != crate::shape_tag::SHAPE_TAG_UNSPECIFIED
+                && kv_pool.block_shape_tag_for_hash(h) != Some(e.shape_tag)
+            {
+                return false;
+            }
+            if want != crate::shape_tag::SHAPE_TAG_UNSPECIFIED {
+                if e.shape_tag != want {
+                    return false;
+                }
+                if kv_pool.shape_compatible_prefix_len(&block_hashes[..m], &expected_tags[..m]) != m
+                {
+                    return false;
+                }
+            }
+            true
+        };
         let found = if bs > 0 && resident_len > self.entries.len().saturating_mul(2) {
             let mut best: Option<(usize, u64)> = None;
             let mut all_aligned = true;
@@ -385,6 +431,7 @@ impl HybridPrefixCache {
                 if m >= 1
                     && m <= resident_len
                     && block_hashes[m - 1] == h
+                    && shape_ok(h, m, e)
                     && best.is_none_or(|(bm, _)| m > bm)
                 {
                     best = Some((m, h));
@@ -395,15 +442,17 @@ impl HybridPrefixCache {
             } else {
                 (1..=resident_len).rev().find_map(|m| {
                     self.entries
-                        .contains_key(&block_hashes[m - 1])
-                        .then_some((m, block_hashes[m - 1]))
+                        .get(&block_hashes[m - 1])
+                        .filter(|e| shape_ok(block_hashes[m - 1], m, e))
+                        .map(|_| (m, block_hashes[m - 1]))
                 })
             }
         } else {
             (1..=resident_len).rev().find_map(|m| {
                 self.entries
-                    .contains_key(&block_hashes[m - 1])
-                    .then_some((m, block_hashes[m - 1]))
+                    .get(&block_hashes[m - 1])
+                    .filter(|e| shape_ok(block_hashes[m - 1], m, e))
+                    .map(|_| (m, block_hashes[m - 1]))
             })
         };
         let Some((matched_blocks, h)) = found else {

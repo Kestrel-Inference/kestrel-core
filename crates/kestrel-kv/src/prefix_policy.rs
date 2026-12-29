@@ -135,6 +135,12 @@ pub struct HybridPrefixEntry {
     pub last_child_hash: Option<u64>,
     /// Optional logical session identifier for session-aware soft retention (`--enable-session-radix-cache`).
     pub session_id: Option<u64>,
+    /// Forward-shape class of the boundary block at snapshot time (shape-aware restore gating).
+    pub shape_tag: crate::shape_tag::ShapeTag,
+    /// Ordered forward-shape digest over the checkpoint's prefix blocks at snapshot time
+    /// (`0` = unverified / legacy). A restore only accepts the checkpoint when the resident
+    /// prefix blocks still hash to the same digest.
+    pub shape_digest: u64,
 }
 
 /// Telemetry snapshot for [`crate::HybridPrefixCache`].

@@ -9,6 +9,7 @@ mod hybrid_state_pool;
 pub mod prefix_policy;
 pub mod prefix_state;
 pub mod radix_cache;
+pub mod shape_tag;
 pub mod slot_ids;
 
 #[cfg(test)]
@@ -28,4 +29,9 @@ pub use prefix_state::{
 pub use radix_cache::{
     EvictedBlocks, NodeId, PrefixKey, PrefixToken, RadixCache, RadixMatch, UnitEvictionStats,
     hash_text_block, lora_adapter_hash, mix_image_patch_hash, root_prefix_seed,
+};
+pub use shape_tag::{
+    SHAPE_TAG_UNSHAREABLE, SHAPE_TAG_UNSPECIFIED, ShapeDigestChain, ShapeTag, shape_digest,
+    shape_digest_complete, shape_digest_fold, shape_digest_seed, shape_tag_for_rows,
+    shape_tags_compatible, tag_block_key,
 };
