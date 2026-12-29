@@ -658,6 +658,7 @@ impl_default_via_new!(
     KestrelQsaAttentionArgs,
     KestrelQwen4OpsExtensionV1,
     KestrelQwen4MoeExtensionV1,
+    KestrelQwen4MoeRingExtensionV1,
     KestrelQwen4QsaExtensionV1,
     KestrelQwen4StateOpsExtensionV1,
 );
@@ -665,6 +666,7 @@ impl_default_via_new!(
 mod moe;
 mod ops;
 mod qsa;
+mod ring;
 mod state;
 
 pub use moe::Qwen4MoeOps;
@@ -673,6 +675,14 @@ pub use ops::{
     Qwen4Ops,
 };
 pub use qsa::{QsaAttentionArgs, QsaIndexerArgs, Qwen4QsaOps};
+pub use ring::{
+    KESTREL_MOE_RING_ANSWER_FAILED, KESTREL_MOE_RING_FLAG_NORM_TOPK_PROB,
+    KESTREL_MOE_RING_LANE_BYTES, KESTREL_QWEN4_MOE_RING_EXT_NAME,
+    KESTREL_QWEN4_MOE_RING_EXT_V1_SIZE, KESTREL_QWEN4_MOE_RING_EXT_VERSION,
+    KESTREL_QWEN4_RING_SUPPORT_MAPPED, KestrelMoeRingRaiseArgs, KestrelMoeRingWaitArgs,
+    KestrelMoeRoutePublishArgs, KestrelQwen4MoeRingExtensionV1, Qwen4MoeRingOps,
+    RingRoutePublishArgs, RingWaitArgs,
+};
 pub use state::{GdnCoreStateOutArgs, Qwen4StateOps};
 
 #[cfg(test)]

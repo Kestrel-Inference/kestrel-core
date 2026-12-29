@@ -8,6 +8,7 @@ use crate::{
     KESTREL_QWEN4_OPS_EXT_NAME, KESTREL_QWEN4_OPS_EXT_V1_SIZE, KESTREL_QWEN4_OPS_EXT_VERSION,
     KESTREL_QWEN4_QSA_EXT_NAME, KESTREL_QWEN4_QSA_EXT_V1_SIZE, KESTREL_QWEN4_QSA_EXT_VERSION,
     KestrelGdnCoreArgs, KestrelHyperConnectionPostArgs, KestrelHyperConnectionPreArgs,
+    KestrelMoeRingRaiseArgs, KestrelMoeRingWaitArgs, KestrelMoeRoutePublishArgs,
     KestrelPleEmbeddedArgs, KestrelPleForwardArgs, KestrelQsaAttentionArgs, KestrelQsaIndexerArgs,
     KestrelQwen4OpsExtensionV1, KestrelQwen4QsaExtensionV1, KestrelTensorView,
     empty_qwen4_ops_extension_v1, empty_qwen4_qsa_extension_v1,
@@ -424,4 +425,28 @@ fn qwen4_tables_new_and_default_initialize_empty_vtables() {
         KestrelQwen4QsaExtensionV1::default().struct_size,
         KestrelQwen4QsaExtensionV1::new().struct_size
     );
+}
+
+#[test]
+fn moe_ring_v1_struct_layout_is_pinned() {
+    // 2 u32 + 3 TensorView (128B each) + 2 pointers (16 total? no: 2 ptrs 8+8)
+    // + 3 mapped u64 + 6 trailing u32
+    assert_eq!(size_of::<KestrelMoeRoutePublishArgs>(), 464);
+    assert_eq!(offset_of!(KestrelMoeRoutePublishArgs, hidden), 8);
+    assert_eq!(offset_of!(KestrelMoeRoutePublishArgs, router_weight), 136);
+    assert_eq!(offset_of!(KestrelMoeRoutePublishArgs, selected_idx), 144);
+    assert_eq!(offset_of!(KestrelMoeRoutePublishArgs, ring_ids), 400);
+    assert_eq!(offset_of!(KestrelMoeRoutePublishArgs, ring_launch), 416);
+    assert_eq!(offset_of!(KestrelMoeRoutePublishArgs, entries), 440);
+    assert_eq!(align_of::<KestrelMoeRoutePublishArgs>(), 8);
+
+    assert_eq!(size_of::<KestrelMoeRingWaitArgs>(), 8 + 6 * 8 + 8);
+    assert_eq!(offset_of!(KestrelMoeRingWaitArgs, launch), 8);
+    assert_eq!(offset_of!(KestrelMoeRingWaitArgs, violated), 48);
+    assert_eq!(offset_of!(KestrelMoeRingWaitArgs, reserved0), 56);
+
+    assert_eq!(size_of::<KestrelMoeRingRaiseArgs>(), 8 + 16 + 8);
+    assert_eq!(offset_of!(KestrelMoeRingRaiseArgs, answer), 8);
+    assert_eq!(offset_of!(KestrelMoeRingRaiseArgs, launch), 16);
+    assert_eq!(offset_of!(KestrelMoeRingRaiseArgs, failed), 24);
 }
