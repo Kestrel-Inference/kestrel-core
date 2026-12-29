@@ -40,8 +40,26 @@ pub(crate) struct MetricsState {
     scheduler_conservativeness: Arc<AtomicU32>,
     scheduler_queue_depth: Arc<AtomicU64>,
     scheduler_admission_deferred_total: Arc<AtomicU64>,
+    requests_preparing: Arc<AtomicU64>,
     expert_offload: Arc<Mutex<Option<ExpertOffloadTelemetry>>>,
     kv_tier: Arc<Mutex<Option<KvTierTelemetry>>>,
+}
+
+/// RAII marker for a request that has entered the HTTP handler but has not
+/// been handed to the engine worker yet.
+///
+/// The worker uses [`MetricsState::requests_preparing`] as the adaptive
+/// coalesce signal: it only waits for a companion when another request is
+/// already on its way into the queue, so an otherwise-idle server does not pay
+/// a fixed delay for every single request.
+pub(crate) struct PreparingRequestGuard {
+    counter: Arc<AtomicU64>,
+}
+
+impl Drop for PreparingRequestGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct PrefixTelemetry {
@@ -124,6 +142,7 @@ impl MetricsState {
             )),
             scheduler_queue_depth: Arc::new(AtomicU64::new(INITIAL_COUNTER_VALUE)),
             scheduler_admission_deferred_total: Arc::new(AtomicU64::new(INITIAL_COUNTER_VALUE)),
+            requests_preparing: Arc::new(AtomicU64::new(INITIAL_COUNTER_VALUE)),
             expert_offload: Arc::new(Mutex::new(None)),
             kv_tier: Arc::new(Mutex::new(None)),
         }
@@ -228,6 +247,17 @@ impl MetricsState {
             self.scheduler_admission_deferred_total
                 .fetch_add(count, Ordering::Relaxed);
         }
+    }
+    /// Marks a request as preparing in the HTTP layer (not enqueued yet).
+    pub(crate) fn request_preparing(&self) -> PreparingRequestGuard {
+        self.requests_preparing.fetch_add(1, Ordering::Relaxed);
+        PreparingRequestGuard {
+            counter: Arc::clone(&self.requests_preparing),
+        }
+    }
+    /// Number of requests currently preparing in the HTTP layer.
+    pub(crate) fn requests_preparing(&self) -> u64 {
+        self.requests_preparing.load(Ordering::Relaxed)
     }
     pub(crate) fn prefix_snapshot(&self) -> PrefixTelemetry {
         PrefixTelemetry {

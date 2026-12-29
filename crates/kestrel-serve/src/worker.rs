@@ -18,13 +18,13 @@ pub(crate) type JobSender = mpsc::UnboundedSender<Job>;
 
 const RECENT_PROMPT_HISTORY_CAP: usize = 8;
 
-/// How long the worker waits for requests that arrive just after the head of a
-/// batch, so near-simultaneous requests (e.g. two client sessions) share one
-/// engine batch instead of being serialised behind it. The window closes as
-/// soon as the pending queue reaches the batch capacity (`max_batch` capped by
-/// `max_sequences`). It only runs when the worker was idle or when a batch
-/// finished with capacity left, so a lone request pays at most this delay
-/// before its batch starts (bounded single-request TTFT cost).
+/// How long the worker waits for a companion request that is already inside
+/// the HTTP layer but has not reached the queue yet, so near-simultaneous
+/// requests (e.g. two client sessions) share one engine batch instead of being
+/// serialised behind it. The window closes as soon as the pending queue
+/// reaches the batch capacity (`max_batch` capped by `max_sequences`), and it
+/// is only entered while another request is still preparing: a request that
+/// arrives at an idle server pays no waiting at all.
 const BATCH_COALESCE_WINDOW: Duration = Duration::from_millis(20);
 
 pub(crate) struct Job {
@@ -120,13 +120,10 @@ pub(crate) fn run(
         }
         // Coalesce window: hold the batch briefly (until it is full or the
         // window expires) so requests arriving together enter the same batch.
-        // A lone request waits at most `BATCH_COALESCE_WINDOW` here.
-        coalesce_batch(
-            &mut receiver,
-            &mut pending,
-            batch_capacity,
-            BATCH_COALESCE_WINDOW,
-        );
+        // It only opens when another request is already preparing in the HTTP
+        // layer, so a lone request does not pay a fixed delay.
+        let window = coalesce_window(pending.len(), batch_capacity, metrics.requests_preparing());
+        coalesce_batch(&mut receiver, &mut pending, batch_capacity, window);
         metrics.set_scheduler_queue_depth(pending.len());
 
         let batch = policy.admit(
@@ -159,13 +156,30 @@ pub(crate) fn run(
     }
 }
 
+/// Decides how long to hold a partial batch.
+///
+/// The window only opens when a companion request is already inside the HTTP
+/// layer (counted by `preparing`, which excludes every job that has reached
+/// the queue already). A lone request whose companions are all in `pending`
+/// or nowhere pays no waiting; a server that is genuinely serving two
+/// sessions statistically still waits for the one that is a few milliseconds
+/// behind in rendering/tokenising its transcript. A full batch
+/// (`pending >= capacity`) never waits.
+fn coalesce_window(pending: usize, capacity: usize, preparing: u64) -> Duration {
+    if pending >= capacity || preparing == 0 {
+        return Duration::ZERO;
+    }
+    BATCH_COALESCE_WINDOW
+}
+
 /// Holds the batch for up to `window` so requests arriving right after the
 /// first one join it, returning early when `pending` reaches `capacity`.
 ///
-/// Cost model: a single request waits at most `window` (20 ms — a small
-/// fraction of the ~1 s prefill); a full batch pays nothing. Requests that
-/// arrive while a batch runs are drained at the top of the loop and still
-/// share their own batch.
+/// Cost model: a lone request waits 0 ms (the window stays shut while no
+/// other request is preparing); a pair of near-simultaneous requests each
+/// waits only until the other one's job reaches the queue (~1-10 ms); a full
+/// batch pays nothing. Requests that arrive while a batch runs are drained at
+/// the top of the loop and still share their own batch.
 fn coalesce_batch(
     receiver: &mut mpsc::UnboundedReceiver<Job>,
     pending: &mut VecDeque<PendingJob>,
@@ -397,7 +411,7 @@ fn process_batch(
 
 #[cfg(test)]
 mod tests {
-    use super::{BATCH_COALESCE_WINDOW, Job, PendingJob, coalesce_batch};
+    use super::{BATCH_COALESCE_WINDOW, Job, PendingJob, coalesce_batch, coalesce_window};
     use std::collections::VecDeque;
     use std::time::{Duration, Instant};
     use tokio::sync::{mpsc, oneshot};
@@ -459,5 +473,34 @@ mod tests {
     fn default_window_stays_small_for_single_requests() {
         assert!(BATCH_COALESCE_WINDOW >= Duration::from_millis(1));
         assert!(BATCH_COALESCE_WINDOW <= Duration::from_millis(50));
+    }
+
+    #[test]
+    fn lone_request_does_not_open_the_coalesce_window() {
+        assert_eq!(coalesce_window(1, 2, 0), Duration::ZERO);
+        assert_eq!(coalesce_window(1, 4, 0), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_preparing_companion_opens_the_coalesce_window() {
+        assert_eq!(coalesce_window(1, 2, 1), BATCH_COALESCE_WINDOW);
+        assert_eq!(coalesce_window(1, 4, 2), BATCH_COALESCE_WINDOW);
+    }
+
+    #[test]
+    fn full_batches_do_not_wait() {
+        assert_eq!(coalesce_window(2, 2, 1), Duration::ZERO);
+        assert_eq!(coalesce_window(2, 2, 0), Duration::ZERO);
+        // A full batch never waits even when more requests are on the way.
+        assert_eq!(coalesce_window(2, 2, 3), Duration::ZERO);
+    }
+
+    #[test]
+    fn extra_preparing_requests_do_not_shut_a_partial_batch_window() {
+        // Four sessions in flight for two slots: the head batch can still be
+        // filled to capacity, so the window stays open for its companion.
+        assert_eq!(coalesce_window(1, 2, 3), BATCH_COALESCE_WINDOW);
+        assert_eq!(coalesce_window(1, 2, 2), BATCH_COALESCE_WINDOW);
+        assert_eq!(coalesce_window(2, 4, 2), BATCH_COALESCE_WINDOW);
     }
 }

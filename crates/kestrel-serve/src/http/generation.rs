@@ -8,6 +8,7 @@ use kestrel_model_protocol::{OutputParser, OutputParserOptions, ParserMode};
 use tokio::sync::{mpsc, oneshot};
 
 use super::{AppState, protocol_error};
+use crate::metrics::PreparingRequestGuard;
 use crate::openai::{
     ApiError, FINISH_REASON_STOP, Usage, ValidatedGeneration, build_usage, map_finish_reason,
     validate_prompt,
@@ -20,6 +21,9 @@ pub(crate) struct PreparedGeneration {
     pub(crate) mode: ParserMode,
     pub(crate) include_usage: bool,
     pub(crate) prompt_tokens: usize,
+    /// Held until the job is handed to the worker, so the worker's coalesce
+    /// window only waits for a companion that is genuinely still preparing.
+    preparing: Option<PreparingRequestGuard>,
 }
 
 pub(super) struct ParsedGeneration {
@@ -58,7 +62,15 @@ impl PreparedGeneration {
             mode: options.mode,
             include_usage: generation.include_usage,
             prompt_tokens,
+            preparing: None,
         })
+    }
+
+    /// Attaches the handler's "request is preparing" marker so the worker can
+    /// tell this request apart from one that has not arrived yet.
+    pub(crate) fn with_preparing(mut self, guard: PreparingRequestGuard) -> Self {
+        self.preparing = Some(guard);
+        self
     }
 
     pub(crate) fn enqueue(
@@ -66,18 +78,28 @@ impl PreparedGeneration {
         state: &AppState,
         token_tx: Option<mpsc::UnboundedSender<u32>>,
     ) -> Result<PendingGeneration, ApiError> {
+        let Self {
+            request,
+            parser,
+            preparing,
+            ..
+        } = self;
         let (reply, receiver) = oneshot::channel();
+        // Drop the "preparing" marker before the job becomes visible to the
+        // worker, so the worker's coalesce window only counts *other* requests
+        // that have not reached the queue yet.
+        drop(preparing);
         state
             .service
             .send(Job {
-                request: self.request,
+                request,
                 token_tx,
                 reply,
                 enqueued_at: Instant::now(),
             })
             .map_err(|_| ApiError::internal("engine worker is unavailable"))?;
         Ok(PendingGeneration {
-            parser: self.parser,
+            parser,
             reply: receiver,
         })
     }

@@ -201,6 +201,9 @@ async fn create_completion(
     State(state): State<AppState>,
     payload: Result<Json<CompletionRequest>, JsonRejection>,
 ) -> Result<Response, ApiError> {
+    // Held until the job reaches the worker queue: the worker's coalesce
+    // window only waits for requests that are actually on their way in.
+    let preparing = state.metrics.request_preparing();
     let Json(request) = payload.map_err(json_rejection)?;
     let CompletionRequest { common, prompt } = request;
     let streaming = common.stream == Some(true);
@@ -224,7 +227,8 @@ async fn create_completion(
         stop_strings,
     };
     let prepared =
-        PreparedGeneration::new(&state, prompt_ids, generation, options, None, Vec::new())?;
+        PreparedGeneration::new(&state, prompt_ids, generation, options, None, Vec::new())?
+            .with_preparing(preparing);
     if streaming {
         return crate::sse::start_stream(&state, prepared);
     }
@@ -250,6 +254,9 @@ async fn create_chat_completion(
     State(state): State<AppState>,
     payload: Result<Json<ChatCompletionRequest>, JsonRejection>,
 ) -> Result<Response, ApiError> {
+    // Held until the job reaches the worker queue: the worker's coalesce
+    // window only waits for requests that are actually on their way in.
+    let preparing = state.metrics.request_preparing();
     let Json(request) = payload.map_err(json_rejection)?;
     let ChatCompletionRequest { common, protocol } = request;
     let streaming = common.stream == Some(true);
@@ -307,7 +314,8 @@ async fn create_chat_completion(
         options,
         thinking_budget,
         media,
-    )?;
+    )?
+    .with_preparing(preparing);
     if streaming {
         return crate::sse::start_stream(&state, prepared);
     }
