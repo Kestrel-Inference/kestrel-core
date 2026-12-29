@@ -593,6 +593,33 @@ static KestrelStatus example_output_parser_push(
     return status;
 }
 
+static KestrelStatus example_engine_generate_round(
+    KestrelModelEngine *engine, const KestrelModelRoundBatchArgs *round_args) {
+    KestrelModelBatchArgs args;
+
+    if (engine == NULL || round_args == NULL) {
+        return KESTREL_ERR_INVALID_ARG;
+    }
+    if (round_args->struct_size < KESTREL_MODEL_ROUND_ARGS_SIZE ||
+        round_args->flags != 0u) {
+        return KESTREL_ERR_INVALID_ARG;
+    }
+    if (round_args->num_requests == 0u) {
+        return KESTREL_OK;
+    }
+    memset(&args, 0, sizeof(args));
+    args.struct_size = (uint32_t)sizeof(args);
+    args.num_requests = round_args->num_requests;
+    args.requests = round_args->requests;
+    args.outputs = round_args->outputs;
+    args.on_token = round_args->on_token;
+    args.user_data = round_args->user_data;
+    args.session_ids = round_args->session_ids;
+    args.thinking_budget_max = round_args->thinking_budget_max;
+    args.thinking_close_tokens = round_args->thinking_close_tokens;
+    return example_engine_generate(engine, &args);
+}
+
 static const KestrelModelApi k_model_api = {
     (uint32_t)sizeof(KestrelModelApi),
     KESTREL_MODEL_ABI_MAJOR,
@@ -612,6 +639,7 @@ static const KestrelModelApi k_model_api = {
     example_protocol_output_parser_create,
     example_output_parser_destroy,
     example_output_parser_push,
+    example_engine_generate_round,
 };
 
 KESTREL_MODEL_API KestrelStatus kestrel_model_plugin_open_v1(

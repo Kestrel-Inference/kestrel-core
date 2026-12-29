@@ -7,6 +7,7 @@ mod engine;
 mod manifest;
 mod package;
 mod protocol;
+mod round;
 
 pub use engine::{
     ModelCreateConfig, ModelEngine, ModelFinishReason, ModelGenerateOutput, ModelGenerateRequest,
@@ -15,3 +16,4 @@ pub use engine::{
 pub use manifest::{ModelLibrary, ModelManifest};
 pub use package::{ModelPackage, ModelPackageMetadata};
 pub use protocol::{PackageOutputParser, PackageProtocol};
+pub use round::{ModelRoundWindow, RoundHandlers};

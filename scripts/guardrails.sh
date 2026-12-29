@@ -7,6 +7,14 @@ source scripts/local_patch.sh
 local_patch_tmp="$(mktemp -d "${TMPDIR:-/tmp}/kestrel-guardrails-patch.XXXXXXXX")"
 trap 'rm -rf "$local_patch_tmp"' EXIT
 repos=(. ../kestrel-backend-* ../kestrel-model-*)
+# The model package ABI minor the manifests must declare: read from the Rust
+# constant so a bump in kestrel-model-abi keeps guardrails in sync.
+model_abi_minor=$(sed -nE 's/^pub const KESTREL_MODEL_ABI_MINOR: u32 = ([0-9]+);$/\1/p' \
+  crates/kestrel-model-abi/src/consts.rs) || true
+if [[ -z "$model_abi_minor" ]]; then
+  echo "guardrails: KESTREL_MODEL_ABI_MINOR not found in kestrel-model-abi/src/consts.rs" >&2
+  exit 1
+fi
 
 reject() {
   if rg --line-number --no-heading "$@"; then
@@ -33,10 +41,16 @@ for repo in "${repos[@]}"; do
     reject -g '*.rs' -g '*.cc' -g '*.cpp' -g '*.cu' -g '*.cuh' -g '*.h' -g '*.c' \
       '\b(TODO|FIXME|XXX)\b|\bdbg!\s*\(|\buse\s+crate\s*::\s*\*\s*;|\b(libtorch|libpython)\b|[A-Za-z]:[\\/]Users[\\/]|/home/[^/]+/|/Users/[A-Za-z0-9_.-]+/' .
     if [[ -f model.json || -f plugin.json ]]; then
+      # model.json declares the model package ABI (KESTREL_MODEL_ABI_MINOR);
+      # plugin.json declares the backend ABI, which stays at minor 0.
       for manifest in model.json plugin.json; do
         [[ -f "$manifest" ]] || continue
         rg -q '"abiMajor"\s*:\s*1\s*[,}]' "$manifest"
-        rg -q '"abiMinor"\s*:\s*0\s*[,}]' "$manifest"
+        if [[ "$manifest" == model.json ]]; then
+          rg -q "\"abiMinor\"\s*:\s*${model_abi_minor}\s*[,}]" "$manifest"
+        else
+          rg -q '"abiMinor"\s*:\s*0\s*[,}]' "$manifest"
+        fi
       done
     fi
     if [[ "$repo" == . ]]; then

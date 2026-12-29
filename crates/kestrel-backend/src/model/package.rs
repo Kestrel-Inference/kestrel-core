@@ -7,9 +7,9 @@ use std::ptr::{null, null_mut};
 use std::sync::Arc;
 
 use kestrel_model_abi::{
-    KESTREL_MODEL_ABI_MAJOR, KESTREL_MODEL_ABI_MINOR, KESTREL_MODEL_API_SIZE, KestrelModelApi,
+    KESTREL_MODEL_ABI_MAJOR, KESTREL_MODEL_ABI_MINOR, KESTREL_MODEL_V1_0_API_SIZE, KestrelModelApi,
     KestrelModelPlugin, KestrelModelPluginInfo, KestrelModelPluginOpenV1Fn,
-    KestrelModelPluginQueryV1Fn, KestrelStatus, empty_model_plugin_info,
+    KestrelModelPluginQueryV1Fn, KestrelStatus, empty_model_plugin_info, status_is_ok,
 };
 use libloading::Library;
 
@@ -178,6 +178,45 @@ pub(super) fn require_model_fn<T: Copy>(
     })
 }
 
+/// Runs `query` at the host's minor, falling back to the oldest supported
+/// minor (0) when a package built for an older minor refuses the newer one.
+/// Returns the raw status of the accepted attempt.
+fn query_with_minor_fallback(
+    mut query: impl FnMut(u32) -> KestrelStatus,
+) -> Result<KestrelStatus, BackendError> {
+    let status = query(KESTREL_MODEL_ABI_MINOR);
+    if status_is_ok(status) || KESTREL_MODEL_ABI_MINOR == 0 {
+        return Ok(status);
+    }
+    if status != kestrel_model_abi::KESTREL_ERR_UNSUPPORTED {
+        return Ok(status);
+    }
+    Ok(query(0))
+}
+
+/// Minor to request when opening the package: the minor it reported, capped
+/// at the host's minor. A package that reported an older minor is opened with
+/// that same minor (the host then treats its vtable as an older table).
+fn query_minor_for(info: &KestrelModelPluginInfo) -> u32 {
+    info.abi_minor.min(KESTREL_MODEL_ABI_MINOR)
+}
+
+/// Runs `open` at `minor`, retrying at minor 0 when a package built for an
+/// older minor refuses the requested one.
+fn open_with_minor_fallback(
+    minor: u32,
+    mut open: impl FnMut(u32) -> KestrelStatus,
+) -> Result<KestrelStatus, BackendError> {
+    let status = open(minor);
+    if status_is_ok(status) || minor == 0 {
+        return Ok(status);
+    }
+    if status != kestrel_model_abi::KESTREL_ERR_UNSUPPORTED {
+        return Ok(status);
+    }
+    Ok(open(0))
+}
+
 fn load_model(
     library_path: &Path,
     manifest: Option<&ModelManifest>,
@@ -205,8 +244,13 @@ fn load_model(
     let open = *open_symbol;
 
     let mut info = empty_model_plugin_info();
-    // SAFETY: query is the model package v1 entry point and info is a valid host struct.
-    let status = unsafe { query(KESTREL_MODEL_ABI_MAJOR, KESTREL_MODEL_ABI_MINOR, &mut info) };
+    // Minor negotiation: a package built for an older minor refuses a newer
+    // request, so fall back to the oldest minor the host still understands
+    // (minor 0). The package reports its own minor in `info`.
+    let status = query_with_minor_fallback(|want_minor| {
+        // SAFETY: query is the model package v1 entry point and info is a valid host struct.
+        unsafe { query(KESTREL_MODEL_ABI_MAJOR, want_minor, &mut info) }
+    })?;
     check_status(QUERY_OPERATION, status)?;
 
     let metadata = decode_model_plugin_info(&info)?;
@@ -216,15 +260,16 @@ fn load_model(
 
     let mut plugin_ptr: *mut KestrelModelPlugin = null_mut();
     let mut api_ptr: *const KestrelModelApi = null();
+    let open_minor = query_minor_for(&info);
     // SAFETY: open is the model package v1 entry point; outputs are valid local pointers.
-    let status = unsafe {
+    let status = open_with_minor_fallback(open_minor, |want_minor| unsafe {
         open(
             KESTREL_MODEL_ABI_MAJOR,
-            KESTREL_MODEL_ABI_MINOR,
+            want_minor,
             &mut plugin_ptr,
             &mut api_ptr,
         )
-    };
+    })?;
     check_status(OPEN_OPERATION, status)?;
     if plugin_ptr.is_null() || api_ptr.is_null() {
         return Err(BackendError::abi(
@@ -239,14 +284,18 @@ fn load_model(
             return Err(error);
         }
     };
-    if api.abi_major != KESTREL_MODEL_ABI_MAJOR || api.abi_minor != KESTREL_MODEL_ABI_MINOR {
+    if api.abi_major != KESTREL_MODEL_ABI_MAJOR || api.abi_minor > KESTREL_MODEL_ABI_MINOR {
         release_open_model(&api, plugin_ptr);
         return Err(BackendError::abi(format!(
-            "model vtable ABI {}.{} is unsupported; host requires {}.{}",
-            api.abi_major, api.abi_minor, KESTREL_MODEL_ABI_MAJOR, KESTREL_MODEL_ABI_MINOR
+            "model vtable ABI {}.{} is unsupported; host supports {}.0..={}.{}",
+            api.abi_major,
+            api.abi_minor,
+            KESTREL_MODEL_ABI_MAJOR,
+            KESTREL_MODEL_ABI_MAJOR,
+            KESTREL_MODEL_ABI_MINOR
         )));
     }
-    if let Some(missing) = first_missing_model_vtable_function(&api) {
+    if let Some(missing) = first_missing_model_vtable_function(&api, api.abi_minor) {
         release_open_model(&api, plugin_ptr);
         return Err(BackendError::abi(format!(
             "model vtable is missing required function pointer `{missing}`"
@@ -260,24 +309,28 @@ fn load_model(
 }
 
 fn copy_model_vtable(api_ptr: *const KestrelModelApi) -> Result<KestrelModelApi, BackendError> {
-    let api_base_size = KESTREL_MODEL_API_SIZE as usize;
     let vtable_size = size_of::<KestrelModelApi>();
-    debug_assert_eq!(api_base_size, vtable_size);
     // SAFETY: api_ptr is non-null and its first field is the ABI-mandated struct_size.
     let api_struct_size = unsafe { std::ptr::read_unaligned(api_ptr.cast::<u32>()) };
+    let api_base_size = KESTREL_MODEL_V1_0_API_SIZE as usize;
     if (api_struct_size as usize) < api_base_size {
         return Err(BackendError::abi(format!(
             "model vtable struct_size {api_struct_size} is smaller than {api_base_size}"
         )));
     }
     let mut api = KestrelModelApi::new();
-    // SAFETY: the plugin guarantees api_ptr covers api_struct_size >= KESTREL_MODEL_API_SIZE
-    // bytes; the destination buffer is size_of::<KestrelModelApi>() bytes.
+    // SAFETY: the plugin guarantees api_ptr covers api_struct_size bytes; the copy is
+    // bounded by both the reported struct_size and the host vtable size, so a minor 0
+    // table (128 bytes) leaves the newer trailing entries None.
+    // A future minor may report a larger table than this host knows; the copy
+    // stops at the host's vtable size (newer trailing entries are ignored).
+    let copy_len = usize::min(api_struct_size as usize, vtable_size);
+    debug_assert!(copy_len <= vtable_size);
     unsafe {
         std::ptr::copy_nonoverlapping(
             api_ptr.cast::<u8>(),
             (&mut api as *mut KestrelModelApi).cast::<u8>(),
-            vtable_size,
+            copy_len,
         );
     }
     Ok(api)
@@ -293,10 +346,14 @@ fn decode_model_plugin_info(
             info.struct_size
         )));
     }
-    if info.abi_major != KESTREL_MODEL_ABI_MAJOR || info.abi_minor != KESTREL_MODEL_ABI_MINOR {
+    if info.abi_major != KESTREL_MODEL_ABI_MAJOR || info.abi_minor > KESTREL_MODEL_ABI_MINOR {
         return Err(BackendError::abi(format!(
-            "model package reported unsupported ABI version {}.{}; host requires {}.{}",
-            info.abi_major, info.abi_minor, KESTREL_MODEL_ABI_MAJOR, KESTREL_MODEL_ABI_MINOR
+            "model package reported unsupported ABI version {}.{}; host supports {}.0..={}.{}",
+            info.abi_major,
+            info.abi_minor,
+            KESTREL_MODEL_ABI_MAJOR,
+            KESTREL_MODEL_ABI_MAJOR,
+            KESTREL_MODEL_ABI_MINOR
         )));
     }
     Ok(ModelPackageMetadata {
@@ -387,7 +444,12 @@ fn release_raw_open_model(api_ptr: *const KestrelModelApi, plugin_ptr: *mut Kest
     }
 }
 
-fn first_missing_model_vtable_function(api: &KestrelModelApi) -> Option<&'static str> {
+/// Names the first `None` entry required by a table of `abi_minor`. Entries
+/// added after minor 0 (`engine_generate_round`) are required only from minor 1.
+fn first_missing_model_vtable_function(
+    api: &KestrelModelApi,
+    abi_minor: u32,
+) -> Option<&'static str> {
     macro_rules! check_fields {
         ($($field:ident),+ $(,)?) => {
             $(
@@ -413,6 +475,9 @@ fn first_missing_model_vtable_function(api: &KestrelModelApi) -> Option<&'static
         output_parser_destroy,
         output_parser_push,
     );
+    if abi_minor >= 1 {
+        check_fields!(engine_generate_round);
+    }
     None
 }
 

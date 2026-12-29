@@ -7,6 +7,7 @@ pub mod media_decode;
 pub mod media_parse;
 mod metrics;
 mod openai;
+mod round_batch;
 pub mod scheduler;
 mod sse;
 pub mod tokenizer;

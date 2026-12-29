@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 
 use kestrel_model_abi::{
-    KESTREL_MODEL_ABI_MAJOR, KESTREL_MODEL_ABI_MINOR, KESTREL_MODEL_API_SIZE, KESTREL_OK,
+    KESTREL_ERR_INVALID_ARG, KESTREL_ERR_UNSUPPORTED, KESTREL_MODEL_ABI_MAJOR,
+    KESTREL_MODEL_ABI_MINOR, KESTREL_MODEL_API_SIZE, KESTREL_MODEL_V1_0_API_SIZE, KESTREL_OK,
     KestrelModelApi, KestrelModelBuffer, KestrelModelChatArgs, KestrelModelChatOutput,
     KestrelModelCreateArgs, KestrelModelDetokenizeArgs, KestrelModelEngine,
     KestrelModelOutputParser, KestrelModelParserArgs, KestrelModelParserOutput,
@@ -14,7 +15,8 @@ use kestrel_model_abi::{
 
 use super::{
     ModelPackage, ModelPackageInner, compare_manifest_with_model, copy_model_vtable,
-    decode_model_plugin_info, first_missing_model_vtable_function,
+    decode_model_plugin_info, first_missing_model_vtable_function, open_with_minor_fallback,
+    query_minor_for, query_with_minor_fallback,
 };
 use crate::error::BackendError;
 use crate::model::manifest::ModelManifest;
@@ -33,7 +35,7 @@ fn manifest_value(library_name: &str) -> serde_json::Value {
         "name": "example-model",
         "packageVersion": "1.0.0",
         "abiMajor": 1,
-        "abiMinor": 0,
+        "abiMinor": KESTREL_MODEL_ABI_MINOR,
         "modelFamily": "example",
         "architecture": "echo",
         "library": {
@@ -68,11 +70,10 @@ fn model_plugin_info_decoding_validates_fields() {
     assert_eq!(metadata.model_family, "example");
     assert_eq!(metadata.architecture, "echo");
     assert_eq!(metadata.abi_major, 1);
-    assert_eq!(metadata.abi_minor, 0);
     assert_eq!(metadata.abi_minor, KESTREL_MODEL_ABI_MINOR);
     assert_eq!(metadata.capabilities, 0);
 
-    for wrong_minor in [1, 2, 3, KESTREL_MODEL_ABI_MINOR + 1] {
+    for wrong_minor in [KESTREL_MODEL_ABI_MINOR + 1, KESTREL_MODEL_ABI_MINOR + 2, 9] {
         let mut wrong_minor_info = info;
         wrong_minor_info.abi_minor = wrong_minor;
         assert!(
@@ -136,13 +137,6 @@ fn manifest_comparison_requires_matching_major_and_fields() {
 
     let mut mismatched = base.clone();
     mismatched.abi_major = 2;
-    assert!(matches!(
-        compare_manifest_with_model(&manifest, &mismatched),
-        Err(BackendError::Abi { .. })
-    ));
-
-    let mut mismatched = base.clone();
-    mismatched.abi_minor = 1;
     assert!(matches!(
         compare_manifest_with_model(&manifest, &mismatched),
         Err(BackendError::Abi { .. })
@@ -215,6 +209,7 @@ fn complete_api() -> KestrelModelApi {
     api.protocol_output_parser_create = Some(stub_protocol_output_parser_create);
     api.output_parser_destroy = Some(stub_output_parser_destroy);
     api.output_parser_push = Some(stub_output_parser_push);
+    api.engine_generate_round = Some(stub_engine_generate_round);
     api
 }
 
@@ -222,18 +217,21 @@ fn complete_api() -> KestrelModelApi {
 fn missing_vtable_function_is_named() {
     let api = KestrelModelApi::new();
     assert_eq!(
-        first_missing_model_vtable_function(&api),
+        first_missing_model_vtable_function(&api, KESTREL_MODEL_ABI_MINOR),
         Some("plugin_release")
     );
     let full = complete_api();
-    assert_eq!(first_missing_model_vtable_function(&full), None);
+    assert_eq!(
+        first_missing_model_vtable_function(&full, KESTREL_MODEL_ABI_MINOR),
+        None
+    );
 
     macro_rules! assert_missing {
         ($field:ident) => {{
             let mut api = complete_api();
             api.$field = None;
             assert_eq!(
-                first_missing_model_vtable_function(&api),
+                first_missing_model_vtable_function(&api, KESTREL_MODEL_ABI_MINOR),
                 Some(stringify!($field))
             );
         }};
@@ -252,6 +250,11 @@ fn missing_vtable_function_is_named() {
     assert_missing!(protocol_output_parser_create);
     assert_missing!(output_parser_destroy);
     assert_missing!(output_parser_push);
+    assert_missing!(engine_generate_round);
+    // A minor 0 package has no round entry: the trailing vtable slot is optional.
+    let mut minor0 = complete_api();
+    minor0.engine_generate_round = None;
+    assert_eq!(first_missing_model_vtable_function(&minor0, 0), None);
 }
 
 unsafe extern "C" fn stub_release(_plugin: *mut KestrelModelPlugin) -> KestrelStatus {
@@ -267,6 +270,13 @@ unsafe extern "C" fn stub_engine_create(
 }
 
 unsafe extern "C" fn stub_engine_destroy(_engine: *mut KestrelModelEngine) -> KestrelStatus {
+    KESTREL_OK
+}
+
+unsafe extern "C" fn stub_engine_generate_round(
+    _engine: *mut KestrelModelEngine,
+    _args: *const kestrel_model_abi::KestrelModelRoundBatchArgs,
+) -> KestrelStatus {
     KESTREL_OK
 }
 
@@ -373,12 +383,27 @@ fn copy_vtable_checks_base_size_and_copies_fields() {
     assert!(copied.output_parser_push.is_some());
     assert!(status_is_ok(KESTREL_OK));
 
-    for rejected_size in [0, 4, KESTREL_MODEL_API_SIZE / 2, KESTREL_MODEL_API_SIZE - 1] {
+    for rejected_size in [
+        0,
+        4,
+        KESTREL_MODEL_V1_0_API_SIZE / 2,
+        KESTREL_MODEL_V1_0_API_SIZE - 1,
+    ] {
         let mut short = KestrelModelApi::new();
         short.struct_size = rejected_size;
         let error = copy_model_vtable(&short).expect_err("short vtable rejected");
         assert!(error.to_string().contains("struct_size"), "{error}");
     }
+
+    // A minor 0 table reports a 128-byte struct: the copy accepts it and
+    // leaves the minor 1 trailing entry empty.
+    let mut minor0 = KestrelModelApi::new();
+    minor0.abi_minor = 0;
+    minor0.struct_size = KESTREL_MODEL_V1_0_API_SIZE;
+    let copied = copy_model_vtable(&minor0).expect("minor 0 vtable accepted");
+    assert_eq!(copied.abi_minor, 0);
+    assert!(copied.engine_generate_round.is_none());
+    assert!(copied.plugin_release.is_none());
 }
 
 #[test]
@@ -453,4 +478,95 @@ fn load_library_reports_missing_library() {
         Err(BackendError::Library { path, .. }) => assert_eq!(path, missing),
         other => panic!("expected Library error, got {other:?}"),
     }
+}
+
+#[test]
+fn minor_negotiation_falls_back_only_for_unsupported() {
+    let mut asked = Vec::new();
+    let status = query_with_minor_fallback(|minor| {
+        asked.push(minor);
+        if minor == KESTREL_MODEL_ABI_MINOR {
+            KESTREL_ERR_UNSUPPORTED
+        } else {
+            KESTREL_OK
+        }
+    })
+    .expect("fallback query");
+    assert!(status_is_ok(status));
+    assert_eq!(asked, vec![KESTREL_MODEL_ABI_MINOR, 0]);
+
+    let mut asked = Vec::new();
+    let status = query_with_minor_fallback(|minor| {
+        asked.push(minor);
+        KESTREL_OK
+    })
+    .expect("first-attempt query");
+    assert!(status_is_ok(status));
+    assert_eq!(asked, vec![KESTREL_MODEL_ABI_MINOR]);
+
+    let mut asked = Vec::new();
+    let status = query_with_minor_fallback(|minor| {
+        asked.push(minor);
+        KESTREL_ERR_INVALID_ARG
+    })
+    .expect("invalid argument is not retried");
+    assert_eq!(status, KESTREL_ERR_INVALID_ARG);
+    assert_eq!(asked, vec![KESTREL_MODEL_ABI_MINOR]);
+
+    // A package that reported minor 0 is opened at minor 0, never above the host.
+    let mut info = empty_model_plugin_info();
+    info.abi_minor = 0;
+    assert_eq!(query_minor_for(&info), 0);
+    info.abi_minor = KESTREL_MODEL_ABI_MINOR;
+    assert_eq!(query_minor_for(&info), KESTREL_MODEL_ABI_MINOR);
+    info.abi_minor = KESTREL_MODEL_ABI_MINOR + 3;
+    assert_eq!(query_minor_for(&info), KESTREL_MODEL_ABI_MINOR);
+
+    let mut asked = Vec::new();
+    let status = open_with_minor_fallback(0, |minor| {
+        asked.push(minor);
+        KESTREL_OK
+    })
+    .expect("minor 0 open");
+    assert!(status_is_ok(status));
+    assert_eq!(asked, vec![0]);
+
+    let mut asked = Vec::new();
+    let status = open_with_minor_fallback(KESTREL_MODEL_ABI_MINOR, |minor| {
+        asked.push(minor);
+        if minor == KESTREL_MODEL_ABI_MINOR {
+            KESTREL_ERR_UNSUPPORTED
+        } else {
+            KESTREL_OK
+        }
+    })
+    .expect("fallback open");
+    assert!(status_is_ok(status));
+    assert_eq!(asked, vec![KESTREL_MODEL_ABI_MINOR, 0]);
+}
+
+#[test]
+#[ignore = "requires KESTREL_MODEL_PLUGIN_MANIFEST pointing at a minor 0 model package"]
+fn minor_zero_package_loads_on_new_host() {
+    let Some(manifest_path) = std::env::var_os("KESTREL_MODEL_PLUGIN_MANIFEST")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+    else {
+        eprintln!("skipping minor 0 package load: KESTREL_MODEL_PLUGIN_MANIFEST is not set");
+        return;
+    };
+    let package = ModelPackage::load(&manifest_path).expect("minor 0 package loads");
+    assert_eq!(package.metadata().abi_major, KESTREL_MODEL_ABI_MAJOR);
+    assert_eq!(package.metadata().abi_minor, 0);
+    let engine = package
+        .create_engine(&crate::model::ModelCreateConfig {
+            model_dir: manifest_path
+                .parent()
+                .expect("manifest parent")
+                .to_path_buf(),
+            backend_plugin_path: std::path::PathBuf::from("plugin"),
+            ..crate::model::ModelCreateConfig::default()
+        })
+        .expect("minor 0 package creates an engine through the fallback open");
+    assert!(!engine.round_capable());
 }

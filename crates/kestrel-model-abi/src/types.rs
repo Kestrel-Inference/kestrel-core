@@ -1,5 +1,7 @@
 use core::ffi::{c_char, c_void};
 
+use crate::consts::KestrelStatus;
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct KestrelModelPlugin {
@@ -261,6 +263,57 @@ pub struct KestrelModelBatchArgs {
     pub session_ids: *const u64,
     pub thinking_budget_max: *const u32,
     pub thinking_close_tokens: *const u32,
+}
+
+/// Called after `outputs[request_index]` has been written and finalized:
+/// exactly once per entry, with `request_index` its array index.
+pub type KestrelModelFinishCallback =
+    unsafe extern "C" fn(user_data: *mut c_void, request_index: u32, finish_reason: u32);
+
+/// One window of free entry indices offered by a round-admission package at a
+/// round boundary. The package owns the entry layout: it sets `index` and
+/// `max_count` to a contiguous run of free entries in the batch arrays; the
+/// host fills `count` entries starting at `index`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KestrelModelRoundAdmit {
+    pub struct_size: u32,
+    pub flags: u32,
+    pub index: u32,
+    pub max_count: u32,
+    pub count: u32,
+    pub reserved0: u32,
+}
+
+/// Host callback offered to a round-admission package at each round boundary.
+/// The host fills `count` (0 when nothing is pending) entries starting at
+/// `index` and returns `KESTREL_OK`, or a non-OK status to abort the batch.
+pub type KestrelModelRoundAdmitCallback = unsafe extern "C" fn(
+    user_data: *mut c_void,
+    window: *mut KestrelModelRoundAdmit,
+) -> KestrelStatus;
+
+/// Round-admission batch arguments (ABI minor 1). Same entry arrays as
+/// [`KestrelModelBatchArgs`] but sized `capacity >= num_requests`, with the
+/// trailing entries filled by the host through `admit_requests` at round
+/// boundaries while the batch runs.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct KestrelModelRoundBatchArgs {
+    pub struct_size: u32,
+    pub flags: u32,
+    pub capacity: u32,
+    pub num_requests: u32,
+    pub requests: *const KestrelModelRequest,
+    pub outputs: *mut KestrelModelOutput,
+    pub on_token: Option<KestrelModelTokenCallback>,
+    pub user_data: *mut c_void,
+    pub on_finish: Option<KestrelModelFinishCallback>,
+    pub session_ids: *const u64,
+    pub thinking_budget_max: *const u32,
+    pub thinking_close_tokens: *const u32,
+    pub admit_requests: Option<KestrelModelRoundAdmitCallback>,
+    pub admit_user_data: *mut c_void,
 }
 
 #[repr(C)]

@@ -35,7 +35,25 @@ pub struct EngineCreateParams<'a> {
     pub options_json: &'a [u8],
 }
 
-/// Model engine operations required by the Model Package ABI v1.0.
+/// Window of contiguous free entry indices a round-admission package offers
+/// to the host at a round boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoundAdmitWindow {
+    /// First entry index the package has free (start of a contiguous run).
+    pub index: usize,
+    /// Maximum number of contiguous free entries starting at `index`.
+    pub max_count: usize,
+}
+
+/// Host callback that fills an admission window with new requests.
+pub type RoundAdmitFn<'a> =
+    &'a mut dyn FnMut(RoundAdmitWindow, &mut Vec<GenerateRequest>) -> Result<(), EngineError>;
+/// Host callback that receives streamed tokens.
+pub type RoundTokenFn<'a> = &'a mut dyn FnMut(usize, u32);
+/// Host callback that receives each entry's final output once.
+pub type RoundFinishFn<'a> = &'a mut dyn FnMut(usize, GenerateOutput);
+
+/// Model engine operations required by the Model Package ABI v1.1.
 pub trait PackageEngine {
     fn generate_batch(
         &mut self,
@@ -51,12 +69,43 @@ pub trait PackageEngine {
         self.generate_batch(requests)
     }
 
+    /// Round-admission batch (ABI minor 1, optional capability).
+    ///
+    /// `capacity` is the number of entry slots (`<= max_sequences`); entry
+    /// indices are the `request_index` values passed to `on_token` and
+    /// `on_finish`. `requests` are the initial entries `0..requests.len()`.
+    /// The package calls `admit(window, out)` at round boundaries (after the
+    /// initial prefill, then after each decode round's emissions) while active
+    /// entries are below capacity: it sets `window` to a contiguous run of
+    /// free entries and the host pushes `0..=max_count` requests into `out`,
+    /// entry `k` mapping to `window.index + k`. `on_finish` is called exactly
+    /// once per entry after its output is final.
+    ///
+    /// The default falls back to a single streaming batch over the initial
+    /// requests, so packages without the capability keep working.
+    fn generate_batch_round(
+        &mut self,
+        _capacity: usize,
+        requests: &[GenerateRequest],
+        _admit: RoundAdmitFn<'_>,
+        on_token: RoundTokenFn<'_>,
+        on_finish: RoundFinishFn<'_>,
+    ) -> Result<(), EngineError> {
+        // The default batch admits nothing after it starts; packages that
+        // support round admission override this method.
+        let outputs = self.generate_batch_streaming(requests, on_token)?;
+        for (index, output) in outputs.into_iter().enumerate() {
+            on_finish(index, output);
+        }
+        Ok(())
+    }
+
     fn stats(&self) -> KestrelModelStats;
 }
 
 #[repr(C)]
-struct EngineHandle {
-    engine: Box<dyn PackageEngine>,
+pub(crate) struct EngineHandle {
+    pub(crate) engine: Box<dyn PackageEngine>,
 }
 
 struct CallbackState {

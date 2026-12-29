@@ -21,6 +21,7 @@ use crate::protocol::{
     output_parser_destroy, output_parser_push, protocol_create, protocol_destroy,
     protocol_detokenize, protocol_model_info, protocol_output_parser_create, protocol_tokenize,
 };
+use crate::round::engine_generate_round;
 
 /// Static package identity reported by `kestrel_model_plugin_query_v1`.
 pub struct PackageInfo {
@@ -69,6 +70,7 @@ pub const fn api<M: Package>() -> KestrelModelApi {
         protocol_output_parser_create: Some(protocol_output_parser_create),
         output_parser_destroy: Some(output_parser_destroy),
         output_parser_push: Some(output_parser_push),
+        engine_generate_round: Some(engine_generate_round),
     }
 }
 
@@ -82,7 +84,9 @@ pub unsafe extern "C" fn query_v1<M: Package>(
     want_minor: u32,
     out: *mut KestrelModelPluginInfo,
 ) -> KestrelStatus {
-    if want_major != KESTREL_MODEL_ABI_MAJOR || want_minor != KESTREL_MODEL_ABI_MINOR {
+    // Minor compatibility: this package (minor KESTREL_MODEL_ABI_MINOR) opens on
+    // any host whose minor is at least its own and reports its own minor.
+    if want_major != KESTREL_MODEL_ABI_MAJOR || KESTREL_MODEL_ABI_MINOR > want_minor {
         return KESTREL_ERR_UNSUPPORTED;
     }
     if out.is_null() {
@@ -135,7 +139,8 @@ pub unsafe extern "C" fn open_v1(
     plugin_out: *mut *mut KestrelModelPlugin,
     api_out: *mut *const KestrelModelApi,
 ) -> KestrelStatus {
-    if abi_major != KESTREL_MODEL_ABI_MAJOR || abi_minor != KESTREL_MODEL_ABI_MINOR {
+    // Minor compatibility: a host older than this package's minor is refused.
+    if abi_major != KESTREL_MODEL_ABI_MAJOR || KESTREL_MODEL_ABI_MINOR > abi_minor {
         return KESTREL_ERR_UNSUPPORTED;
     }
     if plugin_out.is_null() || api_out.is_null() {

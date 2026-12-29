@@ -32,9 +32,12 @@ extern "C" {
  *   the caller sets struct_size to at least the current full size; the callee
  *   requires the full current struct and reads all current fields.
  * - KestrelModelApi returned by kestrel_model_plugin_open_v1 must have
- *   api->struct_size >= KESTREL_MODEL_API_SIZE (128). All fourteen vtable
- *   entries (five engine entries plus nine protocol/parser entries) must be
- *   non-NULL.
+ *   api->struct_size >= KESTREL_MODEL_API_SIZE (136). All fifteen vtable
+ *   entries (six engine entries plus nine protocol/parser entries) must be
+ *   non-NULL for minor 1.
+ * - Minor compatibility: a host accepts a package whose abi_minor <= the
+ *   host's MINOR (a minor 0 package keeps working through engine_generate);
+ *   a package is opened only by a host whose MINOR is at least its own.
  *
  * Common conventions:
  * - Fixed char arrays hold NUL-terminated UTF-8 strings (truncated to fit).
@@ -84,14 +87,16 @@ extern "C" {
 #endif
 
 #define KESTREL_MODEL_ABI_MAJOR 1u
-#define KESTREL_MODEL_ABI_MINOR 0u
-#define KESTREL_MODEL_API_SIZE 128u
+#define KESTREL_MODEL_ABI_MINOR 1u
+#define KESTREL_MODEL_API_SIZE 136u
 #define KESTREL_MODEL_PLUGIN_INFO_SIZE 256u
 #define KESTREL_MODEL_CREATE_ARGS_SIZE 72u
 #define KESTREL_MODEL_REQUEST_SIZE 88u
 #define KESTREL_MODEL_CHAT_ARGS_SIZE 48u
 #define KESTREL_MODEL_OUTPUT_SIZE 32u
 #define KESTREL_MODEL_BATCH_ARGS_SIZE 72u
+#define KESTREL_MODEL_ROUND_ADMIT_SIZE 24u
+#define KESTREL_MODEL_ROUND_ARGS_SIZE 96u
 #define KESTREL_MODEL_STATS_SIZE 304u
 
 /* Capability bits reported in KestrelModelPluginInfo.capability_mask. */
@@ -473,6 +478,67 @@ typedef struct KestrelModelBatchArgs {
 } KestrelModelBatchArgs;
 
 /*
+ * Called after outputs[request_index] has been written and finalized: once
+ * per entry, with request_index its zero-based array index. Must not unwind
+ * and must not re-enter the engine.
+ */
+typedef void (*KestrelModelFinishCallback)(void *user_data,
+                                          uint32_t request_index,
+                                          uint32_t finish_reason);
+
+/*
+ * One window of free entry indices offered by the package at a round
+ * boundary. The package sets index and max_count to a contiguous run of free
+ * entries in the round batch arrays; the host fills count (0 when nothing is
+ * pending) entries starting at index. flags and reserved0 must be 0.
+ */
+typedef struct KestrelModelRoundAdmit {
+    uint32_t struct_size;
+    uint32_t flags;
+    uint32_t index;
+    uint32_t max_count;
+    uint32_t count;
+    uint32_t reserved0;
+} KestrelModelRoundAdmit;
+
+/*
+ * Host callback offered to the package at each round boundary. The host fills
+ * count entries starting at index (requests, session_ids, thinking budget and
+ * output buffers at the same indices) and returns KESTREL_OK, or a non-OK
+ * status to abort the batch. Must not re-enter the engine.
+ */
+typedef KestrelStatus (*KestrelModelRoundAdmitCallback)(void *user_data,
+                                                       KestrelModelRoundAdmit *window);
+
+/*
+ * Round-admission batch arguments (ABI minor 1). Same entry arrays as
+ * KestrelModelBatchArgs, sized capacity >= num_requests: entries
+ * [0, num_requests) are the initial batch, and entries
+ * [num_requests, capacity) are filled by the host through admit_requests at
+ * round boundaries while the batch runs. outputs must be initialized for every
+ * entry in [0, capacity) (struct_size, tokens, tokens_capacity). flags must be
+ * 0. on_token / on_finish may be NULL; on_finish is called exactly once per
+ * entry after its output is final. admit_requests may be NULL, in which case
+ * the call behaves like engine_generate over the initial requests.
+ */
+typedef struct KestrelModelRoundBatchArgs {
+    uint32_t struct_size;
+    uint32_t flags;
+    uint32_t capacity;
+    uint32_t num_requests;
+    const KestrelModelRequest *requests;
+    KestrelModelOutput *outputs;
+    KestrelModelTokenCallback on_token;
+    void *user_data;
+    KestrelModelFinishCallback on_finish;
+    const uint64_t *session_ids;
+    const uint32_t *thinking_budget_max;
+    const uint32_t *thinking_close_tokens;
+    KestrelModelRoundAdmitCallback admit_requests;
+    void *admit_user_data;
+} KestrelModelRoundBatchArgs;
+
+/*
  * Engine telemetry snapshot. Out-struct protocol: the caller initializes
  * struct_size to at least KESTREL_MODEL_STATS_SIZE (304) and flags to 0;
  * the callee writes the full current struct.
@@ -528,14 +594,14 @@ typedef struct KestrelModelStats {
 
 /*
  * Versioned dispatch table. All entries return KestrelStatus and must be
- * non-NULL for a v1.0 table (struct_size >= KESTREL_MODEL_API_SIZE = 128).
+ * non-NULL for a v1.1 table (struct_size >= KESTREL_MODEL_API_SIZE = 136).
  * Offsets:
  *   16 plugin_release, 24 engine_create, 32 engine_destroy,
  *   40 engine_generate, 48 engine_stats, 56 protocol_create,
  *   64 protocol_destroy, 72 protocol_model_info, 80 protocol_tokenize,
  *   88 protocol_detokenize, 96 protocol_chat_render,
  *   104 protocol_output_parser_create, 112 output_parser_destroy,
- *   120 output_parser_push.
+ *   120 output_parser_push, 128 engine_generate_round.
  * engine_stats writes a KestrelModelStats snapshot.
  * protocol_create creates a model protocol handle (tokenizer/chat/parser).
  * protocol_model_info writes ModelInfo JSON:
@@ -549,6 +615,8 @@ typedef struct KestrelModelStats {
  * it sets *parser_out to NULL and writes error_text.
  * output_parser_destroy releases a parser. output_parser_push consumes raw
  * generated tokens and returns ordered output events.
+ * engine_generate_round runs a batch that admits further requests at round
+ * boundaries (KestrelModelRoundBatchArgs).
  */
 typedef struct KestrelModelApi {
     uint32_t struct_size;
@@ -586,6 +654,8 @@ typedef struct KestrelModelApi {
     KestrelStatus (*output_parser_push)(KestrelModelOutputParser *parser,
                                        const KestrelModelParserPushArgs *args,
                                        KestrelModelParserOutput *out);
+    KestrelStatus (*engine_generate_round)(KestrelModelEngine *engine,
+                                           const KestrelModelRoundBatchArgs *args);
 } KestrelModelApi;
 
 typedef KestrelStatus (*KestrelModelPluginQueryV1Fn)(uint32_t want_major,

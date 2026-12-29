@@ -32,8 +32,9 @@ pub use handles::{Buffer, Context, Event, HostBuffer, PreparedWeight, Stream};
 pub use manifest::{PluginLibrary, PluginManifest, discover_manifest_paths};
 pub use model::{
     ModelCreateConfig, ModelEngine, ModelFinishReason, ModelGenerateOutput, ModelGenerateRequest,
-    ModelLibrary, ModelManifest, ModelMediaItem, ModelPackage, ModelPackageMetadata, ModelStats,
-    ModelThinkingBudget, PackageOutputParser, PackageProtocol,
+    ModelLibrary, ModelManifest, ModelMediaItem, ModelPackage, ModelPackageMetadata,
+    ModelRoundWindow, ModelStats, ModelThinkingBudget, PackageOutputParser, PackageProtocol,
+    RoundHandlers,
 };
 pub use ops::{
     AddArgs, ArgmaxArgs, EmbeddingArgs, ExpertPool, ExpertPoolLayout, ExpertUpload, GemmArgs,

@@ -230,6 +230,36 @@ pub const fn empty_model_batch_args() -> KestrelModelBatchArgs {
     }
 }
 
+pub const fn empty_model_round_batch_args() -> KestrelModelRoundBatchArgs {
+    KestrelModelRoundBatchArgs {
+        struct_size: kestrel_backend_abi::abi_size::<KestrelModelRoundBatchArgs>(),
+        flags: 0,
+        capacity: 0,
+        num_requests: 0,
+        requests: core::ptr::null(),
+        outputs: core::ptr::null_mut(),
+        on_token: None,
+        user_data: core::ptr::null_mut(),
+        on_finish: None,
+        session_ids: core::ptr::null(),
+        thinking_budget_max: core::ptr::null(),
+        thinking_close_tokens: core::ptr::null(),
+        admit_requests: None,
+        admit_user_data: core::ptr::null_mut(),
+    }
+}
+
+pub const fn empty_model_round_admit() -> KestrelModelRoundAdmit {
+    KestrelModelRoundAdmit {
+        struct_size: kestrel_backend_abi::abi_size::<KestrelModelRoundAdmit>(),
+        flags: 0,
+        index: 0,
+        max_count: 0,
+        count: 0,
+        reserved0: 0,
+    }
+}
+
 pub const fn empty_model_stats() -> KestrelModelStats {
     KestrelModelStats {
         struct_size: kestrel_backend_abi::abi_size::<KestrelModelStats>(),
@@ -295,6 +325,7 @@ impl KestrelModelApi {
             protocol_output_parser_create: None,
             output_parser_destroy: None,
             output_parser_push: None,
+            engine_generate_round: None,
         }
     }
 }

@@ -3,8 +3,8 @@
 #include <type_traits>
 
 static_assert(KESTREL_MODEL_ABI_MAJOR == 1u);
-static_assert(KESTREL_MODEL_ABI_MINOR == 0u);
-static_assert(KESTREL_MODEL_API_SIZE == 128u);
+static_assert(KESTREL_MODEL_ABI_MINOR == 1u);
+static_assert(KESTREL_MODEL_API_SIZE == 136u);
 static_assert(KESTREL_MODEL_PLUGIN_INFO_SIZE == 256u);
 static_assert(KESTREL_MODEL_CREATE_ARGS_SIZE == 72u);
 static_assert(KESTREL_MODEL_REQUEST_SIZE == 88u);
@@ -74,7 +74,11 @@ static_assert(offsetof(KestrelModelRequest, reserved3) == 84);
 static_assert(sizeof(KestrelModelOutput) == 32);
 static_assert(sizeof(KestrelModelBatchArgs) == 72);
 static_assert(sizeof(KestrelModelStats) == 304);
-static_assert(sizeof(KestrelModelApi) == 128);
+static_assert(sizeof(KestrelModelApi) == 136);
+static_assert(sizeof(KestrelModelRoundAdmit) == 24);
+static_assert(sizeof(KestrelModelRoundBatchArgs) == 96);
+static_assert(std::is_standard_layout_v<KestrelModelRoundAdmit>);
+static_assert(std::is_standard_layout_v<KestrelModelRoundBatchArgs>);
 
 static_assert(offsetof(KestrelModelBytes, length) == 8);
 static_assert(offsetof(KestrelModelBuffer, capacity) == 8);

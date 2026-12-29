@@ -10,14 +10,18 @@ pub use kestrel_backend_abi::{
 };
 
 pub const KESTREL_MODEL_ABI_MAJOR: u32 = 1;
-pub const KESTREL_MODEL_ABI_MINOR: u32 = 0;
-pub const KESTREL_MODEL_API_SIZE: u32 = 128;
+pub const KESTREL_MODEL_ABI_MINOR: u32 = 1;
+pub const KESTREL_MODEL_API_SIZE: u32 = 136;
+/// Size of the ABI 1.0 dispatch table (minor 0 packages report it).
+pub const KESTREL_MODEL_V1_0_API_SIZE: u32 = 128;
 pub const KESTREL_MODEL_PLUGIN_INFO_SIZE: u32 = 256;
 pub const KESTREL_MODEL_CREATE_ARGS_SIZE: u32 = 72;
 pub const KESTREL_MODEL_REQUEST_SIZE: u32 = 88;
 pub const KESTREL_MODEL_CHAT_ARGS_SIZE: u32 = 48;
 pub const KESTREL_MODEL_OUTPUT_SIZE: u32 = 32;
 pub const KESTREL_MODEL_BATCH_ARGS_SIZE: u32 = 72;
+pub const KESTREL_MODEL_ROUND_ARGS_SIZE: u32 = 96;
+pub const KESTREL_MODEL_ROUND_ADMIT_SIZE: u32 = 24;
 pub const KESTREL_MODEL_STATS_SIZE: u32 = 304;
 
 pub const KESTREL_MODEL_CAP_DRAFTER_DFLASH2: u64 = 1u64 << 0;

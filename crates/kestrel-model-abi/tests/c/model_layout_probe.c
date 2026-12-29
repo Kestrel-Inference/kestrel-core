@@ -181,6 +181,33 @@ KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelBatchArgs, session_ids, 48);
 KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelBatchArgs, thinking_budget_max, 56);
 KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelBatchArgs, thinking_close_tokens, 64);
 
+KESTREL_MODEL_STATIC_ASSERT_SIZE(KestrelModelRoundAdmit, 24);
+KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelRoundAdmit, struct_size, 0);
+KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelRoundAdmit, flags, 4);
+KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelRoundAdmit, index, 8);
+KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelRoundAdmit, max_count, 12);
+KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelRoundAdmit, count, 16);
+KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelRoundAdmit, reserved0, 20);
+
+KESTREL_MODEL_STATIC_ASSERT_SIZE(KestrelModelRoundBatchArgs, 96);
+KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelRoundBatchArgs, struct_size, 0);
+KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelRoundBatchArgs, flags, 4);
+KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelRoundBatchArgs, capacity, 8);
+KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelRoundBatchArgs, num_requests, 12);
+KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelRoundBatchArgs, requests, 16);
+KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelRoundBatchArgs, outputs, 24);
+KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelRoundBatchArgs, on_token, 32);
+KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelRoundBatchArgs, user_data, 40);
+KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelRoundBatchArgs, on_finish, 48);
+KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelRoundBatchArgs, session_ids, 56);
+KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelRoundBatchArgs, thinking_budget_max, 64);
+KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelRoundBatchArgs, thinking_close_tokens, 72);
+KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelRoundBatchArgs, admit_requests, 80);
+KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelRoundBatchArgs, admit_user_data, 88);
+
+typedef char kestrel_model_assert_round_args_size[
+    (KESTREL_MODEL_ROUND_ARGS_SIZE == 96u && KESTREL_MODEL_ROUND_ADMIT_SIZE == 24u) ? 1 : -1];
+
 KESTREL_MODEL_STATIC_ASSERT_SIZE(KestrelModelStats, 304);
 KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelStats, struct_size, 0);
 KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelStats, flags, 4);
@@ -222,7 +249,7 @@ KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelStats, kv_staged_tokens, 280);
 KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelStats, kv_attention_calls, 288);
 KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelStats, kv_quant_mode, 296);
 
-KESTREL_MODEL_STATIC_ASSERT_SIZE(KestrelModelApi, 128);
+KESTREL_MODEL_STATIC_ASSERT_SIZE(KestrelModelApi, 136);
 KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelApi, struct_size, 0);
 KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelApi, abi_major, 4);
 KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelApi, abi_minor, 8);
@@ -241,11 +268,13 @@ KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelApi, protocol_chat_render, 96);
 KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelApi, protocol_output_parser_create, 104);
 KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelApi, output_parser_destroy, 112);
 KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelApi, output_parser_push, 120);
+KESTREL_MODEL_STATIC_ASSERT_OFFSET(KestrelModelApi, engine_generate_round, 128);
 
 KESTREL_MODEL_STATIC_ASSERT_SIZE(KestrelModelTokenCallback, sizeof(void (*)(void *, uint32_t, uint32_t)));
 
 typedef char kestrel_model_assert_api_size[
-    (KESTREL_MODEL_API_SIZE == 128u) ? 1 : -1];
+    (KESTREL_MODEL_API_SIZE == 136u) ? 1 : -1];
+typedef char kestrel_model_assert_minor[(KESTREL_MODEL_ABI_MINOR == 1u) ? 1 : -1];
 typedef char kestrel_model_assert_plugin_info_size[
     (KESTREL_MODEL_PLUGIN_INFO_SIZE == 256u) ? 1 : -1];
 typedef char kestrel_model_assert_create_args_size[
@@ -275,8 +304,7 @@ typedef char kestrel_model_assert_buffer_too_small[
     (KESTREL_ERR_BUFFER_TOO_SMALL == 9u) ? 1 : -1];
 typedef char kestrel_model_assert_major[
     (KESTREL_MODEL_ABI_MAJOR == 1u) ? 1 : -1];
-typedef char kestrel_model_assert_minor[
-    (KESTREL_MODEL_ABI_MINOR == 0u) ? 1 : -1];
+
 
 void kestrel_model_layout_probe_entry_points(void)
 {

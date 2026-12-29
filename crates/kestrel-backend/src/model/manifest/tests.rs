@@ -18,7 +18,7 @@ fn manifest_value(library_name: &str) -> serde_json::Value {
         "name": "example-model",
         "packageVersion": "1.0.0",
         "abiMajor": 1,
-        "abiMinor": 0,
+        "abiMinor": KESTREL_MODEL_ABI_MINOR,
         "modelFamily": "example",
         "architecture": "echo",
         "library": {
@@ -53,7 +53,7 @@ fn valid_manifest_parses_serializes_and_resolves_paths() {
     assert_eq!(manifest.name, "example-model");
     assert_eq!(manifest.package_version, "1.0.0");
     assert_eq!(manifest.abi_major, 1);
-    assert_eq!(manifest.abi_minor, 0);
+    assert_eq!(manifest.abi_minor, KESTREL_MODEL_ABI_MINOR);
     assert_eq!(manifest.model_family, "example");
     assert_eq!(manifest.architecture, "echo");
     assert_eq!(
@@ -231,9 +231,9 @@ fn validates_manifest_field_values() {
     assert_manifest_invalid(&bad_major.to_string());
 
     let mut bad_minor = manifest_value("libexample.so");
-    bad_minor["abiMinor"] = json!(1);
-    assert_manifest_invalid(&bad_minor.to_string());
     bad_minor["abiMinor"] = json!(KESTREL_MODEL_ABI_MINOR + 1);
+    assert_manifest_invalid(&bad_minor.to_string());
+    bad_minor["abiMinor"] = json!(9);
     assert_manifest_invalid(&bad_minor.to_string());
 
     let mut empty_capability = manifest_value("libexample.so");
@@ -312,7 +312,7 @@ fn rejects_non_plain_and_missing_library_names() {
         Err(BackendError::ManifestInvalid { .. })
     ));
     invalid_abi.abi_major = 1;
-    invalid_abi.abi_minor = 1;
+    invalid_abi.abi_minor = KESTREL_MODEL_ABI_MINOR + 1;
     assert!(matches!(
         invalid_abi.validate(),
         Err(BackendError::ManifestInvalid { .. })

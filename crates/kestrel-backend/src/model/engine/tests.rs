@@ -114,18 +114,22 @@ unsafe extern "C" fn capture_min_p_generate(
     KESTREL_OK
 }
 
-fn make_engine(api: KestrelModelApi) -> ModelEngine {
+pub(super) fn make_engine(api: KestrelModelApi) -> ModelEngine {
     let inner = ModelPackageInner::for_test_with_api(api);
     ModelEngine::new(inner, std::ptr::null_mut())
 }
 
-fn fake_api() -> KestrelModelApi {
+pub(super) fn fake_api() -> KestrelModelApi {
     let mut api = KestrelModelApi::new();
     api.engine_generate = Some(fake_engine_generate);
     api
 }
 
-fn request(prompt: Vec<u32>, max_new_tokens: usize, stop_tokens: Vec<u32>) -> ModelGenerateRequest {
+pub(super) fn request(
+    prompt: Vec<u32>,
+    max_new_tokens: usize,
+    stop_tokens: Vec<u32>,
+) -> ModelGenerateRequest {
     ModelGenerateRequest {
         prompt,
         max_new_tokens,

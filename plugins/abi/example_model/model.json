@@ -2,7 +2,7 @@
   "name": "kestrel-example-model",
   "packageVersion": "1.0.0",
   "abiMajor": 1,
-  "abiMinor": 0,
+  "abiMinor": 1,
   "modelFamily": "example",
   "architecture": "echo",
   "capabilities": [

@@ -11,6 +11,7 @@ pub mod delivery;
 mod engine;
 pub mod offload_env;
 mod package;
+mod package_round;
 pub mod prefix_cache;
 pub mod sampling;
 pub mod spec_sampling;
@@ -28,6 +29,7 @@ pub use kestrel_kv::{
     HybridCacheTierMetrics, HybridCheckpointLevel, PrefixCacheStats, RadixEvictionPolicy,
 };
 pub use package::PackageEngine;
+pub use package_round::RoundAdmitWindow;
 pub use types::{
     EngineConfig, EngineError, ExpertOffloadStats, FinishReason, GenerateOutput, GenerateRequest,
     KvTierQuantMode, KvTierStats, MEDIA_KIND_AUDIO, MEDIA_KIND_IMAGE, MEDIA_KIND_VIDEO,
@@ -170,6 +172,43 @@ impl LoadedEngine {
         match self {
             Self::Dense(engine) => engine.generate_batch_streaming(requests, on_token),
             Self::Package(engine) => engine.generate_batch_streaming(requests, on_token),
+        }
+    }
+
+    /// True when the engine can admit requests at round boundaries while a
+    /// batch is running (model packages implementing ABI minor 1).
+    pub fn supports_round_admission(&self) -> bool {
+        match self {
+            Self::Dense(_) => false,
+            Self::Package(engine) => engine.supports_round_admission(),
+        }
+    }
+
+    /// Runs a round-admission batch over `capacity` entry slots; see
+    /// [`PackageEngine::generate_batch_round`]. Dense engines fall back to one
+    /// batch: `admit` is never called after the initial requests.
+    pub fn generate_batch_round(
+        &mut self,
+        capacity: usize,
+        requests: &[GenerateRequest],
+        admit: package_round::RoundAdmitFn<'_>,
+        on_token: package_round::RoundTokenFn<'_>,
+        on_finish: package_round::RoundFinishFn<'_>,
+    ) -> Result<(), EngineError> {
+        match self {
+            Self::Package(engine) => {
+                engine.generate_batch_round(capacity, requests, admit, on_token, on_finish)
+            }
+            Self::Dense(_) => {
+                let _ = (capacity, admit);
+                let outputs = self.generate_batch_streaming(requests, |index, token| {
+                    on_token(index, token);
+                })?;
+                for (entry, output) in outputs.into_iter().enumerate() {
+                    on_finish(entry, output);
+                }
+                Ok(())
+            }
         }
     }
 

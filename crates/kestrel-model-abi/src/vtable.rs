@@ -4,8 +4,8 @@ use crate::types::{
     KestrelModelCreateArgs, KestrelModelDetokenizeArgs, KestrelModelEngine,
     KestrelModelOutputParser, KestrelModelParserArgs, KestrelModelParserOutput,
     KestrelModelParserPushArgs, KestrelModelPlugin, KestrelModelPluginInfo, KestrelModelProtocol,
-    KestrelModelProtocolCreateArgs, KestrelModelStats, KestrelModelTokenBuffer,
-    KestrelModelTokenizeArgs,
+    KestrelModelProtocolCreateArgs, KestrelModelRoundBatchArgs, KestrelModelStats,
+    KestrelModelTokenBuffer, KestrelModelTokenizeArgs,
 };
 
 #[repr(C)]
@@ -89,6 +89,15 @@ pub struct KestrelModelApi {
             parser: *mut KestrelModelOutputParser,
             args: *const KestrelModelParserPushArgs,
             out: *mut KestrelModelParserOutput,
+        ) -> KestrelStatus,
+    >,
+    /// ABI minor 1: round-admission batch. Required from packages reporting
+    /// `abi_minor >= 1`; `None` for minor 0 packages, which the host drives
+    /// through [`Self::engine_generate`].
+    pub engine_generate_round: Option<
+        unsafe extern "C" fn(
+            engine: *mut KestrelModelEngine,
+            args: *const KestrelModelRoundBatchArgs,
         ) -> KestrelStatus,
     >,
 }

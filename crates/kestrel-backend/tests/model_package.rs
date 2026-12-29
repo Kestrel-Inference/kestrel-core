@@ -48,7 +48,10 @@ fn example_model_package_end_to_end() {
     assert_eq!(metadata.name, "kestrel-example-model");
     assert_eq!(metadata.package_version, "1.0.0");
     assert_eq!(metadata.abi_major, 1);
-    assert_eq!(metadata.abi_minor, 0);
+    assert_eq!(
+        metadata.abi_minor,
+        kestrel_model_abi::KESTREL_MODEL_ABI_MINOR
+    );
     assert_eq!(metadata.model_family, "example");
     assert_eq!(metadata.architecture, "echo");
     assert_eq!(

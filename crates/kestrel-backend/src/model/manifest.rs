@@ -105,9 +105,11 @@ impl ModelManifest {
                 self.abi_major
             ));
         }
-        if self.abi_minor != KESTREL_MODEL_ABI_MINOR {
+        // Minor compatibility: a package (or manifest) may target any minor no
+        // newer than the host's; newer minors are refused.
+        if self.abi_minor > KESTREL_MODEL_ABI_MINOR {
             return Err(format!(
-                "abiMinor must be {KESTREL_MODEL_ABI_MINOR}, got {}",
+                "abiMinor must be at most {KESTREL_MODEL_ABI_MINOR}, got {}",
                 self.abi_minor
             ));
         }

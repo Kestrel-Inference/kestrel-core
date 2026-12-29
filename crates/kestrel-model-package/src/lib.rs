@@ -23,6 +23,7 @@ pub mod options;
 mod plugin;
 mod protocol;
 mod request;
+mod round;
 
 #[cfg(test)]
 mod tests;
@@ -32,7 +33,8 @@ pub use buffers::{
 };
 pub use chat::protocol_chat_render;
 pub use engine::{
-    EngineCreateParams, PackageEngine, engine_create, engine_destroy, engine_generate, engine_stats,
+    EngineCreateParams, PackageEngine, RoundAdmitWindow, engine_create, engine_destroy,
+    engine_generate, engine_stats,
 };
 pub use media::{
     MediaIndexTracker, MediaRowLayout, UniqueMediaRows, chunk_local_positions,
@@ -44,3 +46,4 @@ pub use protocol::{
     output_parser_destroy, output_parser_push, protocol_create, protocol_destroy,
     protocol_detokenize, protocol_model_info, protocol_output_parser_create, protocol_tokenize,
 };
+pub use round::engine_generate_round;

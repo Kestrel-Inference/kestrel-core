@@ -203,8 +203,8 @@ pub struct ModelGenerateOutput {
 }
 
 pub struct ModelEngine {
-    inner: Arc<ModelPackageInner>,
-    raw: *mut KestrelModelEngine,
+    pub(super) inner: Arc<ModelPackageInner>,
+    pub(super) raw: *mut KestrelModelEngine,
 }
 
 impl fmt::Debug for ModelEngine {
@@ -375,7 +375,7 @@ impl ModelEngine {
         Ok(outputs)
     }
 
-    fn encode_media(
+    pub(super) fn encode_media(
         requests: &[ModelGenerateRequest],
     ) -> Result<Vec<Vec<KestrelModelMediaItem>>, BackendError> {
         let mut raw_media_arrays: Vec<Vec<KestrelModelMediaItem>> =
@@ -426,7 +426,7 @@ impl ModelEngine {
         Ok(raw_media_arrays)
     }
 
-    fn encode_requests(
+    pub(super) fn encode_requests(
         requests: &[ModelGenerateRequest],
         raw_media_arrays: &[Vec<KestrelModelMediaItem>],
     ) -> Result<Vec<kestrel_model_abi::KestrelModelRequest>, BackendError> {
@@ -696,3 +696,5 @@ fn validate_model_media(
 mod tests;
 #[cfg(test)]
 mod tests_media;
+#[cfg(test)]
+mod tests_round;

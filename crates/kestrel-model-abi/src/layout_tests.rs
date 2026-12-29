@@ -11,21 +11,23 @@ use crate::{
     KESTREL_MODEL_CHAT_ARGS_SIZE, KESTREL_MODEL_CREATE_ARGS_SIZE, KESTREL_MODEL_FINISH_LENGTH,
     KESTREL_MODEL_FINISH_STOP_TOKEN, KESTREL_MODEL_MEDIA_AUDIO, KESTREL_MODEL_MEDIA_IMAGE,
     KESTREL_MODEL_MEDIA_VIDEO, KESTREL_MODEL_OUTPUT_SIZE, KESTREL_MODEL_PLUGIN_INFO_SIZE,
-    KESTREL_MODEL_REQUEST_SIZE, KESTREL_MODEL_STATS_SIZE, KESTREL_OK, KestrelModelApi,
-    KestrelModelBatchArgs, KestrelModelBuffer, KestrelModelBytes, KestrelModelChatArgs,
-    KestrelModelChatOutput, KestrelModelCreateArgs, KestrelModelDetokenizeArgs,
-    KestrelModelMediaInfo, KestrelModelMediaItem, KestrelModelOutput, KestrelModelOutputParser,
-    KestrelModelParserArgs, KestrelModelParserOutput, KestrelModelParserPushArgs,
-    KestrelModelPluginInfo, KestrelModelPluginOpenV1Fn, KestrelModelPluginQueryV1Fn,
-    KestrelModelProtocol, KestrelModelProtocolCreateArgs, KestrelModelRequest, KestrelModelStats,
-    KestrelModelTokenBuffer, KestrelModelTokenCallback, KestrelModelTokenSpan,
-    KestrelModelTokenizeArgs, KestrelStatus, empty_model_batch_args, empty_model_buffer,
-    empty_model_bytes, empty_model_chat_args, empty_model_chat_output, empty_model_create_args,
-    empty_model_detokenize_args, empty_model_media_info, empty_model_media_item,
-    empty_model_output, empty_model_parser_args, empty_model_parser_output,
-    empty_model_parser_push_args, empty_model_plugin_info, empty_model_protocol_create_args,
-    empty_model_request, empty_model_stats, empty_model_token_buffer, empty_model_token_span,
-    empty_model_tokenize_args, fixed_str_bytes, status_is_ok,
+    KESTREL_MODEL_REQUEST_SIZE, KESTREL_MODEL_ROUND_ADMIT_SIZE, KESTREL_MODEL_ROUND_ARGS_SIZE,
+    KESTREL_MODEL_STATS_SIZE, KESTREL_OK, KestrelModelApi, KestrelModelBatchArgs,
+    KestrelModelBuffer, KestrelModelBytes, KestrelModelChatArgs, KestrelModelChatOutput,
+    KestrelModelCreateArgs, KestrelModelDetokenizeArgs, KestrelModelMediaInfo,
+    KestrelModelMediaItem, KestrelModelOutput, KestrelModelOutputParser, KestrelModelParserArgs,
+    KestrelModelParserOutput, KestrelModelParserPushArgs, KestrelModelPluginInfo,
+    KestrelModelPluginOpenV1Fn, KestrelModelPluginQueryV1Fn, KestrelModelProtocol,
+    KestrelModelProtocolCreateArgs, KestrelModelRequest, KestrelModelRoundAdmit,
+    KestrelModelRoundBatchArgs, KestrelModelStats, KestrelModelTokenBuffer,
+    KestrelModelTokenCallback, KestrelModelTokenSpan, KestrelModelTokenizeArgs, KestrelStatus,
+    empty_model_batch_args, empty_model_buffer, empty_model_bytes, empty_model_chat_args,
+    empty_model_chat_output, empty_model_create_args, empty_model_detokenize_args,
+    empty_model_media_info, empty_model_media_item, empty_model_output, empty_model_parser_args,
+    empty_model_parser_output, empty_model_parser_push_args, empty_model_plugin_info,
+    empty_model_protocol_create_args, empty_model_request, empty_model_round_admit,
+    empty_model_round_batch_args, empty_model_stats, empty_model_token_buffer,
+    empty_model_token_span, empty_model_tokenize_args, fixed_str_bytes, status_is_ok,
 };
 
 #[test]
@@ -338,7 +340,7 @@ fn stats_layout() {
 #[test]
 fn model_api_layout() {
     assert_eq!(align_of::<KestrelModelApi>(), 8);
-    assert_eq!(size_of::<KestrelModelApi>(), 128);
+    assert_eq!(size_of::<KestrelModelApi>(), 136);
     assert_eq!(size_of::<KestrelModelApi>() as u32, KESTREL_MODEL_API_SIZE);
     assert_eq!(offset_of!(KestrelModelApi, struct_size), 0);
     assert_eq!(offset_of!(KestrelModelApi, abi_major), 4);
@@ -361,13 +363,60 @@ fn model_api_layout() {
     );
     assert_eq!(offset_of!(KestrelModelApi, output_parser_destroy), 112);
     assert_eq!(offset_of!(KestrelModelApi, output_parser_push), 120);
+    assert_eq!(offset_of!(KestrelModelApi, engine_generate_round), 128);
+}
+
+#[test]
+fn round_admit_layout() {
+    assert_eq!(align_of::<KestrelModelRoundAdmit>(), 4);
+    assert_eq!(size_of::<KestrelModelRoundAdmit>(), 24);
+    assert_eq!(
+        size_of::<KestrelModelRoundAdmit>() as u32,
+        KESTREL_MODEL_ROUND_ADMIT_SIZE
+    );
+    assert_eq!(offset_of!(KestrelModelRoundAdmit, struct_size), 0);
+    assert_eq!(offset_of!(KestrelModelRoundAdmit, flags), 4);
+    assert_eq!(offset_of!(KestrelModelRoundAdmit, index), 8);
+    assert_eq!(offset_of!(KestrelModelRoundAdmit, max_count), 12);
+    assert_eq!(offset_of!(KestrelModelRoundAdmit, count), 16);
+    assert_eq!(offset_of!(KestrelModelRoundAdmit, reserved0), 20);
+}
+
+#[test]
+fn round_batch_args_layout() {
+    assert_eq!(align_of::<KestrelModelRoundBatchArgs>(), 8);
+    assert_eq!(size_of::<KestrelModelRoundBatchArgs>(), 96);
+    assert_eq!(
+        size_of::<KestrelModelRoundBatchArgs>() as u32,
+        KESTREL_MODEL_ROUND_ARGS_SIZE
+    );
+    assert_eq!(offset_of!(KestrelModelRoundBatchArgs, struct_size), 0);
+    assert_eq!(offset_of!(KestrelModelRoundBatchArgs, flags), 4);
+    assert_eq!(offset_of!(KestrelModelRoundBatchArgs, capacity), 8);
+    assert_eq!(offset_of!(KestrelModelRoundBatchArgs, num_requests), 12);
+    assert_eq!(offset_of!(KestrelModelRoundBatchArgs, requests), 16);
+    assert_eq!(offset_of!(KestrelModelRoundBatchArgs, outputs), 24);
+    assert_eq!(offset_of!(KestrelModelRoundBatchArgs, on_token), 32);
+    assert_eq!(offset_of!(KestrelModelRoundBatchArgs, user_data), 40);
+    assert_eq!(offset_of!(KestrelModelRoundBatchArgs, on_finish), 48);
+    assert_eq!(offset_of!(KestrelModelRoundBatchArgs, session_ids), 56);
+    assert_eq!(
+        offset_of!(KestrelModelRoundBatchArgs, thinking_budget_max),
+        64
+    );
+    assert_eq!(
+        offset_of!(KestrelModelRoundBatchArgs, thinking_close_tokens),
+        72
+    );
+    assert_eq!(offset_of!(KestrelModelRoundBatchArgs, admit_requests), 80);
+    assert_eq!(offset_of!(KestrelModelRoundBatchArgs, admit_user_data), 88);
 }
 
 #[test]
 fn abi_constants_match_contract() {
     assert_eq!(KESTREL_MODEL_ABI_MAJOR, 1);
-    assert_eq!(KESTREL_MODEL_ABI_MINOR, 0);
-    assert_eq!(KESTREL_MODEL_API_SIZE, 128);
+    assert_eq!(KESTREL_MODEL_ABI_MINOR, 1);
+    assert_eq!(KESTREL_MODEL_API_SIZE, 136);
     assert_eq!(KESTREL_MODEL_PLUGIN_INFO_SIZE, 256);
     assert_eq!(KESTREL_MODEL_CREATE_ARGS_SIZE, 72);
     assert_eq!(KESTREL_MODEL_REQUEST_SIZE, 88);
@@ -621,6 +670,38 @@ fn constructors_initialize_struct_size_and_zeroed_payload() {
     assert!(batch.thinking_budget_max.is_null());
     assert!(batch.thinking_close_tokens.is_null());
 
+    let round = empty_model_round_batch_args();
+    assert_eq!(
+        round.struct_size,
+        size_of::<KestrelModelRoundBatchArgs>() as u32
+    );
+    assert_eq!(round.struct_size, KESTREL_MODEL_ROUND_ARGS_SIZE);
+    assert_eq!(round.flags, 0);
+    assert_eq!(round.capacity, 0);
+    assert_eq!(round.num_requests, 0);
+    assert!(round.requests.is_null());
+    assert!(round.outputs.is_null());
+    assert!(round.on_token.is_none());
+    assert!(round.user_data.is_null());
+    assert!(round.on_finish.is_none());
+    assert!(round.session_ids.is_null());
+    assert!(round.thinking_budget_max.is_null());
+    assert!(round.thinking_close_tokens.is_null());
+    assert!(round.admit_requests.is_none());
+    assert!(round.admit_user_data.is_null());
+
+    let admit = empty_model_round_admit();
+    assert_eq!(
+        admit.struct_size,
+        size_of::<KestrelModelRoundAdmit>() as u32
+    );
+    assert_eq!(admit.struct_size, KESTREL_MODEL_ROUND_ADMIT_SIZE);
+    assert_eq!(admit.flags, 0);
+    assert_eq!(admit.index, 0);
+    assert_eq!(admit.max_count, 0);
+    assert_eq!(admit.count, 0);
+    assert_eq!(admit.reserved0, 0);
+
     let stats = empty_model_stats();
     assert_eq!(stats.struct_size, size_of::<KestrelModelStats>() as u32);
     assert_eq!(stats.struct_size, KESTREL_MODEL_STATS_SIZE);
@@ -686,6 +767,7 @@ fn model_api_new_initializes_versioned_empty_vtable() {
     assert!(api.protocol_output_parser_create.is_none());
     assert!(api.output_parser_destroy.is_none());
     assert!(api.output_parser_push.is_none());
+    assert!(api.engine_generate_round.is_none());
     let default_api = KestrelModelApi::default();
     assert_eq!(default_api.struct_size, api.struct_size);
     assert_eq!(default_api.abi_major, api.abi_major);

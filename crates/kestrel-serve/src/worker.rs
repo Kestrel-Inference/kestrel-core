@@ -9,6 +9,7 @@ use kestrel_engine::{EngineConfig, GenerateOutput, GenerateRequest, LoadedEngine
 use tokio::sync::{mpsc, oneshot};
 
 use crate::metrics::{ExpertOffloadTelemetry, KvTierTelemetry, MetricsState};
+use crate::round_batch;
 use crate::scheduler::{
     SchedulePolicy, SchedulerEntry, SchedulerPolicyConfig, SelectionSpec, select_batch,
 };
@@ -16,7 +17,7 @@ use crate::scheduler::{
 pub(crate) type JobResult = Result<GenerateOutput, String>;
 pub(crate) type JobSender = mpsc::UnboundedSender<Job>;
 
-const RECENT_PROMPT_HISTORY_CAP: usize = 8;
+pub(crate) const RECENT_PROMPT_HISTORY_CAP: usize = 8;
 
 /// How long the worker waits for a companion request that is already inside
 /// the HTTP layer but has not reached the queue yet, so near-simultaneous
@@ -34,18 +35,23 @@ pub(crate) struct Job {
     pub(crate) enqueued_at: Instant,
 }
 
-struct PendingJob {
+pub(crate) struct PendingJob {
     job: Job,
     wait_steps: usize,
     bypassed_by_long: bool,
+    /// Resident-prefix estimate sampled while the engine is free; the
+    /// round-admission callback scores with this snapshot because the engine
+    /// is borrowed for the duration of the batch.
+    pub(crate) resident_prefix_tokens: usize,
 }
 
 impl PendingJob {
-    fn new(job: Job) -> Self {
+    pub(crate) fn new(job: Job) -> Self {
         Self {
             job,
             wait_steps: 0,
             bypassed_by_long: false,
+            resident_prefix_tokens: 0,
         }
     }
 }
@@ -139,12 +145,40 @@ pub(crate) fn run(
         }
         metrics.set_scheduler_queue_depth(pending.len());
 
-        let prompts = process_batch(&mut engine, batch, &metrics);
-        for prompt in prompts {
-            if recent_prompts.len() >= RECENT_PROMPT_HISTORY_CAP {
-                recent_prompts.remove(0);
+        if engine.supports_round_admission() {
+            // Round admission: the batch runs over `batch_capacity` entry slots
+            // and the engine fills each freed entry from the pending queue at a
+            // round boundary (see `round_batch`). `recent_prompts` and `pending`
+            // are updated in place by the batch's callbacks.
+            for pending_job in pending.iter_mut() {
+                pending_job.resident_prefix_tokens = match policy.scheduler.policy {
+                    SchedulePolicy::Lpm => {
+                        engine.resident_prefix_tokens(&pending_job.job.request.prompt)
+                    }
+                    SchedulePolicy::Fcfs => 0,
+                };
             }
-            recent_prompts.push(prompt);
+            round_batch::run(round_batch::RoundRun {
+                engine: &mut engine,
+                policy: &policy,
+                initial: batch,
+                pending: &mut pending,
+                recent_prompts: &mut recent_prompts,
+                receiver: &mut receiver,
+                limits: round_batch::RoundBatch {
+                    capacity: batch_capacity,
+                    max_sequences,
+                },
+                metrics: &metrics,
+            });
+        } else {
+            let prompts = process_batch(&mut engine, batch, &metrics);
+            for prompt in prompts {
+                if recent_prompts.len() >= RECENT_PROMPT_HISTORY_CAP {
+                    recent_prompts.remove(0);
+                }
+                recent_prompts.push(prompt);
+            }
         }
         metrics.update(engine.spec_stats());
         metrics.update_prefix(
@@ -207,6 +241,15 @@ fn coalesce_batch(
     }
 }
 
+/// Scheduler inputs that cap one selection: `limit` is the number of free
+/// entries this call may fill, `max_sequences` caps entries per batch, and
+/// `capacity` is the KV pool headroom sampled before the engine call.
+pub(crate) struct SelectionLimits {
+    pub(crate) max_sequences: usize,
+    pub(crate) limit: usize,
+    pub(crate) capacity: Option<kestrel_engine::KvCapacity>,
+}
+
 impl BatchPolicy {
     fn admit(
         &self,
@@ -216,15 +259,54 @@ impl BatchPolicy {
         max_sequences: usize,
         metrics: &MetricsState,
     ) -> Vec<Job> {
-        let policy = self.scheduler.policy;
-        let capacity = engine.kv_capacity();
-        let resident_prefix_tokens: Vec<usize> = match policy {
+        let limits = SelectionLimits {
+            max_sequences,
+            limit: max_sequences,
+            capacity: engine.kv_capacity(),
+        };
+        self.select_jobs(engine, pending, recent_prompts, &limits, metrics)
+    }
+
+    /// Picks up to `limits.limit` pending jobs with the configured scheduler
+    /// policy and KV watermark. `resident_prefix_tokens` is read from `engine`
+    /// for LPM; the round-admission path passes an engine-free variant that
+    /// reuses the hints sampled before the batch started.
+    pub(crate) fn select_jobs(
+        &self,
+        engine: &LoadedEngine,
+        pending: &mut VecDeque<PendingJob>,
+        recent_prompts: &[Vec<u32>],
+        limits: &SelectionLimits,
+        metrics: &MetricsState,
+    ) -> Vec<Job> {
+        let resident_prefix_tokens: Vec<usize> = match self.scheduler.policy {
             SchedulePolicy::Lpm => pending
                 .iter()
                 .map(|pending_job| engine.resident_prefix_tokens(&pending_job.job.request.prompt))
                 .collect(),
             SchedulePolicy::Fcfs => vec![0; pending.len()],
         };
+        self.select_jobs_with_resident(
+            pending,
+            recent_prompts,
+            &resident_prefix_tokens,
+            limits,
+            metrics,
+        )
+    }
+
+    /// Selection core shared by the initial batch and the round-admission
+    /// callback (which runs while the engine is borrowed, so it scores with
+    /// the pre-sampled resident hints in `resident_prefix_tokens`).
+    pub(crate) fn select_jobs_with_resident(
+        &self,
+        pending: &mut VecDeque<PendingJob>,
+        recent_prompts: &[Vec<u32>],
+        resident_prefix_tokens: &[usize],
+        limits: &SelectionLimits,
+        metrics: &MetricsState,
+    ) -> Vec<Job> {
+        let policy = self.scheduler.policy;
         let (outcome, updated_entries) = {
             let mut entries: Vec<SchedulerEntry<'_>> = pending
                 .iter()
@@ -240,10 +322,10 @@ impl BatchPolicy {
                 policy,
                 watermark: self.scheduler.watermark(),
                 lpm_max_wait_steps: self.scheduler.lpm_max_wait_steps,
-                max_batch: self.max_batch,
-                max_sequences: Some(max_sequences),
-                capacity,
-                resident_prefix_tokens: &resident_prefix_tokens,
+                max_batch: self.max_batch.min(limits.limit).max(1),
+                max_sequences: Some(limits.max_sequences),
+                capacity: limits.capacity,
+                resident_prefix_tokens,
                 recent_prefixes: recent_prompts,
                 now: Instant::now(),
             };

@@ -17,7 +17,7 @@ use crate::types::{
 };
 
 pub struct PackageEngine {
-    engine: ModelEngine,
+    pub(crate) engine: ModelEngine,
     metadata: ModelPackageMetadata,
     _tiers: crate::tier_budget::Lease<'static>,
 }
@@ -201,7 +201,7 @@ fn usize_saturated(value: u64) -> usize {
     usize::try_from(value).unwrap_or(usize::MAX)
 }
 
-fn convert_requests(
+pub(crate) fn convert_requests(
     requests: &[GenerateRequest],
 ) -> Result<Vec<ModelGenerateRequest>, EngineError> {
     requests
