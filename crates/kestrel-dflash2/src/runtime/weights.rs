@@ -49,6 +49,15 @@ pub(crate) struct LayerWeights {
     pub(crate) mlp_conv: ConvWeights,
 }
 
+/// Weight on the DFlash2 selector's pair term (the bigram transition score)
+/// when it is blended with the head log probabilities, after Basalt's
+/// `pair_weight_` (`src/models/qwen4exp/decode/dflash2_load.cpp`, commit
+/// `15ac95124` "temper DFlash 2 pair scores before selecting drafts"). The
+/// selector picks and records its proposal distribution from the same
+/// tempered scores, so the greedy and sampled walks keep one share rule; the
+/// target's logits and verification stay exact.
+const SELECTOR_PAIR_WEIGHT: f32 = 0.6;
+
 pub(crate) struct DraftWeights {
     pub(crate) fc_taps: Vec<PreparedWeight>,
     pub(crate) hidden_norm: Buffer,
@@ -268,6 +277,34 @@ impl WeightLoader<'_> {
         }
     }
 
+    /// Loads a rank-2 matrix whose values are scaled by `factor` before they
+    /// are prepared for the backend (used to temper the selector's successor
+    /// codebook so the pair term carries `factor` in every score). The
+    /// storage policy is the same as [`Self::load_matrix`]: only values, not
+    /// the shape or quantization layout, change.
+    fn load_matrix_scaled(
+        &self,
+        name: &str,
+        shape: &[usize],
+        mode: DraftDenseQuant,
+        factor: f32,
+    ) -> Result<PreparedWeight, DraftRuntimeError> {
+        let shape_u64: Vec<u64> = shape.iter().map(|&dim| dim as u64).collect();
+        self.require_shape(name, &shape_u64)?;
+        let mut values = self.reader.read_f32(name).map_err(weight_error)?;
+        let expected = shape.iter().product::<usize>();
+        if values.len() != expected {
+            return Err(DraftRuntimeError::Weights(format!(
+                "tensor '{name}' decoded {} values, expected {expected}",
+                values.len()
+            )));
+        }
+        for value in &mut values {
+            *value *= factor;
+        }
+        self.prepare_f32_values(name, &shape_u64, &values, mode)
+    }
+
     fn load_concat_rows(
         &self,
         label: &str,
@@ -453,10 +490,11 @@ pub(super) fn load(
         &[vocab, rank],
         codebook_mode,
     )?;
-    let successor_codebook = loader.load_matrix(
+    let successor_codebook = loader.load_matrix_scaled(
         "candidate_selector.successor_codebook",
         &[vocab, rank],
         codebook_mode,
+        SELECTOR_PAIR_WEIGHT,
     )?;
 
     let mut layers = Vec::with_capacity(config.num_hidden_layers);

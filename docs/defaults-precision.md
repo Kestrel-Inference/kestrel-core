@@ -70,3 +70,32 @@
   got 16`：合成小 fixture 的 `head_dim=16`，而 `0c3beee` 的 `hf_default()` 让 `for_reader`/`for_model_dir`
   默认 `kv_quant=Int8`。在 `e9c4f80` 上同两组测试通过。属 `0c3beee` 引入的测试层回归，需在 qwen4 侧修
   （测试显式 `kvQuant=none` 或在默认策略里按 `head_dim` 判定）。
+## DFlash2 selector pair 权重 0.6（temper，2026-12-30，kestrel-core）
+
+改动：`crates/kestrel-dflash2/src/runtime/weights.rs` 在加载期把 `candidate_selector.successor_codebook`
+乘 `SELECTOR_PAIR_WEIGHT = 0.6`（`load_matrix_scaled`）。等价于 selector 的
+`score = unary + 0.6 * transition`（Basalt `src/models/qwen4exp/decode/dflash2_load.cpp` 的
+`pair_weight_`，commit `15ac95124` "temper DFlash 2 pair scores before selecting drafts"）。
+只作用于 draft 选稿分数与 `1/z` 置信度；**target logits 与 verify 规则未动**（verify 仍是精确贪心比对）。
+
+**这不是 WINDOW_DIVERGENCE 的「窗口形状」类改动，而是 draft 选稿的数值语义变化。**
+乘 0.6 发生在 W4/W8 量化之前（`prepare_f32_values`），所以是「重新量化后的 0.6×」而不是
+「先量化再乘 0.6」：对 `successor_codebook`（248320×256，1,986,560 个 group-32）离线重算：
+
+| 量 | 值 |
+|---|---|
+| 与「先量化再 ×0.6」逐 code 不同的组 | 109,777 / 1,986,560（5.5%），最大 code 差 6 |
+| f16 scale 从 normal 落入 subnormal | 16,620 组 |
+| scale 下溢为 0、整组被清零的非零组 | 1,098 组（0.056%） |
+| 相对精确 0.6× 的能量偏差 | 约 1.4% RMS（rms dev 7.1e-4 vs rms ref 4.95e-2；相对 L2 误差由 9.6% 变为约 1.4% 能量偏差） |
+
+原因：`quantize_w4_group32` 用 f16 存 scale（`scale_to_f16(max_abs/7)`），×0.6 把 scale 压到
+f16 subnormal 甚至 0（下溢，不是溢出；纯 f32 运算，确定性）。
+
+**实现路径选择**：Basalt 把 0.6 乘在 score 上（`us*lp + cs*v`，pick 与 q 同源）；Kestrel 不改
+kernel、乘在 codebook 上。数学上 `Σ (pred·h)·(0.6·succ) = 0.6·Σ (pred·h)·succ` 等价，差异仅在
+上面的重新量化偏差；它只影响 draft proposal 分布，不会进入 target 数值或 verify。
+
+**输出影响**：greedy 输出在 p2/p8/p24/decode 与基线逐字节一致，p64 翻转（`533acbdb` → `72eded97`），
+归因为高置信度窗口变宽（verify 行数变化）——这一类属 `WINDOW_DIVERGENCE.md` 已登记的窗口形状类；
+temper 本身（codebook 重定量）是独立的数值语义变化，此处显式登记，不是静默改精度。
