@@ -99,3 +99,23 @@ kernel、乘在 codebook 上。数学上 `Σ (pred·h)·(0.6·succ) = 0.6·Σ (p
 **输出影响**：greedy 输出在 p2/p8/p24/decode 与基线逐字节一致，p64 翻转（`533acbdb` → `72eded97`），
 归因为高置信度窗口变宽（verify 行数变化）——这一类属 `WINDOW_DIVERGENCE.md` 已登记的窗口形状类；
 temper 本身（codebook 重定量）是独立的数值语义变化，此处显式登记，不是静默改精度。
+
+## DFlash2 stated-chance 先验（2026-12-30，kestrel-model-qwen4）
+
+改动：`kestrel-model-qwen4` 的 `src/engine/speculative/cost.rs` 把 `ChanceRates::rate` 的先验从
+`draft_cum_acc(p)`（DFlash2 分桶表下沿）改成 `stated = p.clamp(0.0, 1.0)`（Basalt
+`DraftPolicy::chance_rate`）；`window.rs:195` 的 doc 同步改为 stated chance。只影响
+`cost_window_rows` 选的 verify 窗口行数，**不改 target logits、不改 verify 规则**。
+
+- **归到窗口形状类**（`WINDOW_DIVERGENCE.md`）：p2 的 greedy hash 翻转
+  （`9f8da4d8…4f0c` → `3ac70c96…dca0`，ct 83→128）已归因为窗口行数变化导致多行 forward 的
+  tiling 舍入翻转；p8/p24/p64/decode 干净跑与基线逐字节一致（#66 两次独立干净跑复现）。
+- **`lookup_policy.rs:99` 保留分桶表**（`draft_cum_acc`）是**有意的**：它作为 suffix-lookup
+  窗口必须超过的 yardstick（`MARGIN`），与 neural 宽度用的 `ChanceRates` 用途不同。统一后实测
+  `live_step1` 从 4.11 掉到 3.52 tok/round（基线 3.36），不划算，所以两套先验并存并在此登记。
+- **A/B（#66，同 L62 probe 口径，零 `--model-option`，RTX 5060 Ti 16G）**：`live_step1` 3.36 →
+  4.11 tok/round（+22%，tok/s 154→181）；`replay_p2` 2.34 → 2.23 tok/round（−5%，但 tok/s
+  89→101，out 83→128）；p8/p24/p64/decode 不变（2.35/3.21/2.12/7.37）。
+- **门禁（#66 冻结副本）**：fmt 0、qwen4 clippy strict/prod rc=0、core clippy rc=0、probes qwen4
+  `0 0 0 0 0 0 0` / core `10 0 0 0 18 0 0`、guardrails passed、qwen4 lib 304 passed / 4 ignored、
+  行数最大 496。提交进主树时（#68）在全新 target 上重跑 `check.sh --all` 与 GPU conformance。
