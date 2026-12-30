@@ -100,22 +100,37 @@ kernel、乘在 codebook 上。数学上 `Σ (pred·h)·(0.6·succ) = 0.6·Σ (p
 归因为高置信度窗口变宽（verify 行数变化）——这一类属 `WINDOW_DIVERGENCE.md` 已登记的窗口形状类；
 temper 本身（codebook 重定量）是独立的数值语义变化，此处显式登记，不是静默改精度。
 
-## DFlash2 stated-chance 先验（2026-12-30，kestrel-model-qwen4）
+## DFlash2 stated-chance 先验：已回退（2026-12-30，kestrel-model-qwen4）
 
-改动：`kestrel-model-qwen4` 的 `src/engine/speculative/cost.rs` 把 `ChanceRates::rate` 的先验从
-`draft_cum_acc(p)`（DFlash2 分桶表下沿）改成 `stated = p.clamp(0.0, 1.0)`（Basalt
-`DraftPolicy::chance_rate`）；`window.rs:195` 的 doc 同步改为 stated chance。只影响
-`cost_window_rows` 选的 verify 窗口行数，**不改 target logits、不改 verify 规则**。
+**状态：已回退**（#72，2026-12-30）。`kestrel-model-qwen4` `1ee0ecf` 曾把 `src/engine/speculative/cost.rs`
+的 `ChanceRates::rate` 先验从 `draft_cum_acc(p)`（DFlash2 分桶表）改成 `stated = p.clamp(0.0, 1.0)`
+（Basalt `DraftPolicy::chance_rate`）；#72 的 A/B 证明它在 temper 之上**吃掉了 p24 的收益**，代码与
+`window.rs`/`lookup_policy.rs` 的文档一并回到 `1ee0ecf` 之前（`draft_cum_acc` 表，即 R10 的状态）。
+回退只影响 `cost_window_rows` 选的 verify 窗口行数，**不改 target logits、不改 verify 规则**。
 
-- **归到窗口形状类**（`WINDOW_DIVERGENCE.md`）：p2 的 greedy hash 翻转
-  （`9f8da4d8…4f0c` → `3ac70c96…dca0`，ct 83→128）已归因为窗口行数变化导致多行 forward 的
-  tiling 舍入翻转；p8/p24/p64/decode 干净跑与基线逐字节一致（#66 两次独立干净跑复现）。
-- **`lookup_policy.rs:99` 保留分桶表**（`draft_cum_acc`）是**有意的**：它作为 suffix-lookup
-  窗口必须超过的 yardstick（`MARGIN`），与 neural 宽度用的 `ChanceRates` 用途不同。统一后实测
-  `live_step1` 从 4.11 掉到 3.52 tok/round（基线 3.36），不划算，所以两套先验并存并在此登记。
-- **A/B（#66，同 L62 probe 口径，零 `--model-option`，RTX 5060 Ti 16G）**：`live_step1` 3.36 →
-  4.11 tok/round（+22%，tok/s 154→181）；`replay_p2` 2.34 → 2.23 tok/round（−5%，但 tok/s
-  89→101，out 83→128）；p8/p24/p64/decode 不变（2.35/3.21/2.12/7.37）。
-- **门禁（#66 冻结副本）**：fmt 0、qwen4 clippy strict/prod rc=0、core clippy rc=0、probes qwen4
-  `0 0 0 0 0 0 0` / core `10 0 0 0 18 0 0`、guardrails passed、qwen4 lib 304 passed / 4 ignored、
-  行数最大 496。提交进主树时（#68）在全新 target 上重跑 `check.sh --all` 与 GPU conformance。
+- **A/B（#72，冻结副本 `/home/milo/l72`，qwen4 `22f88f6` 基线含 churn，零 `--model-option`，RTX 5060 Ti 16G，
+  每臂两次一致）**：
+  - base（stated 先验）：p2 102.4 / p8 103.5 / **p24 139.3** / p64 98.3 tok/s；decode 398.9；
+    live steps 102.4 / 157.6 / 194.8 / 147.9 tok/s（median 152.5–152.8）。
+  - reset（回退到 `draft_cum_acc` 表）：p2 97.4 / p8 104.7 / **p24 162.3（+16.5%）** / p64 95.3 tok/s；
+    decode 397.5；live steps 93.7 / 159.9 / 170.4 / 150.9（median 155.1–155.5）。
+  - 判定：p24 拿到大部分收益（复现 R10 temper 的 163.1）且 live median 不低于 base（+1.8%），
+    live0 −8.6% / live2 −12.5% 是单步窗口形状差异（见 L72 报告 §3 的机制与逐轮 trace），
+    按 lead 口径（live median 不差于 base）选 reset。
+- **机制（lookup 决策 trace 直接验证）**：`cost_window_rows` 选窄窗后，`lookup_policy` 的
+  `neural_expected_tokens`（仍用 `draft_cum_acc` 表）算出的 `neural_rate` 变低，suffix-lookup 窗口
+  （`choose_lookup_window` 需 `best_rate > neural_rate * 1.03`）更容易接管，p24 的 10 行 lookup 窗口
+  带来 6/14 轮的 10 行大接受；stated 先验抬高 neural 侧的 `ChanceRates`，把 lookup 接管压掉，
+  故 p24 回落到 3.21 tok/round。**两套先验不一致正是旧行为的一部分**（`lookup_policy` 用表、窗口用表）。
+- **输出影响（窗口形状类，已登记 `WINDOW_DIVERGENCE.md`）**：reset 的 p2 hash 回到 R10 的
+  `9f8da4d8…4f0c`（ct 83），与 #66 先验的 `3ac70c96…dca0`（ct 128）相反；p8 `906d7c02…`、
+  p24 `a35fb7d2…`、p64 `72eded97…`、decode `83691984…` 与 base 逐字节相同（干净新服务 hash 探针）。
+- **校验表（#67 139 轮 trace，按「链未断才计数该 depth」的条件接受率）**：0–0.3 1/10、0.3–0.5 9/27、
+  0.5–0.7 20/40、0.7–0.8 24/30、0.8–0.9 21/28、0.9–0.95 21/23、0.95–0.98 14/21、0.98–0.995 22/26、
+  0.995–1 211/211；PAV 单调化 [0.10, 0.33, 0.50, 0.75, 0.75, 0.75, 0.75, 0.85, 1.00] ≈ 原
+  `draft_cum_acc` 表（0.12/0.32/0.50/0.64/0.75/0.85/0.93/0.99/0.99），只有 0.9–0.995 桶低于原表和
+  stated 先验。校准表臂与 reset 臂离线/实测一致（差别仅在 139 轮的 3 个窗口边界），因此**不另开
+  校准表**，直接回到原表。
+- **门禁（#72 冻结副本）**：fmt 0、probes qwen4 `0 0 0 0 0 0 0` / core `10 0 0 0 18 0 0`、
+  qwen4 clippy strict+prod rc=0、core clippy strict+prod rc=0、guardrails passed、
+  qwen4 lib 305 passed / 4 ignored、core workspace 84 组 0 failed；行数 max 495。
