@@ -254,6 +254,26 @@ impl TiktokenTokenizer {
         (token as usize) < self.token_bytes.len()
     }
 
+    /// Raw bytes one token stands for (empty for a special or unknown id).
+    /// The suffix-lookup drafter reads token text from these tables.
+    pub fn token_bytes(&self, token: u32) -> &[u8] {
+        let index = token as usize;
+        if index >= self.base_token_count {
+            return &[];
+        }
+        self.token_bytes
+            .get(index)
+            .map_or(&[], |bytes| bytes.as_slice())
+    }
+
+    /// The id of a token that is exactly `bytes` (no merges run), or `None`.
+    pub fn whole_token_id(&self, bytes: &[u8]) -> Option<u32> {
+        if bytes.is_empty() {
+            return None;
+        }
+        self.mergeable_ranks.get(bytes).copied()
+    }
+
     pub fn base_token_count(&self) -> usize {
         self.base_token_count
     }

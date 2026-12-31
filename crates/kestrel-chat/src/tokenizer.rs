@@ -86,6 +86,22 @@ impl TokenizerBackend {
             Self::Tiktoken(tokenizer) => tokenizer.has_token_id(id),
         }
     }
+
+    fn token_bytes(&self, id: u32) -> Vec<u8> {
+        match self {
+            Self::HuggingFace(tokenizer) => tokenizer
+                .id_to_token(id)
+                .map_or_else(Vec::new, |token| token.into_bytes()),
+            Self::Tiktoken(tokenizer) => tokenizer.token_bytes(id).to_vec(),
+        }
+    }
+
+    fn whole_token_id(&self, bytes: &[u8]) -> Option<u32> {
+        match self {
+            Self::HuggingFace(tokenizer) => tokenizer.token_to_id(std::str::from_utf8(bytes).ok()?),
+            Self::Tiktoken(tokenizer) => tokenizer.whole_token_id(bytes),
+        }
+    }
 }
 
 pub struct TokenizerWrapper {
@@ -142,6 +158,16 @@ impl TokenizerWrapper {
 
     pub fn token_id(&self, token: &str) -> Option<u32> {
         self.backend.token_id(token)
+    }
+
+    /// Raw bytes one token stands for (empty for a special or unknown id).
+    pub fn token_bytes(&self, token: u32) -> Vec<u8> {
+        self.backend.token_bytes(token)
+    }
+
+    /// The id of a token whose text is exactly `bytes`, or `None`.
+    pub fn whole_token_id(&self, bytes: &[u8]) -> Option<u32> {
+        self.backend.whole_token_id(bytes)
     }
 }
 
